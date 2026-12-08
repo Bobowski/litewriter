@@ -6,6 +6,10 @@
   The shared re-read stored its rows under the commit counter from
   after the read, so the next wake took those old rows as fresh and
   did not yield the new change until a later commit.
+- Two watches on one query share a re-read only when their parameters
+  have the same types. Before, `a=1`, `a=1.0`, and `a=True` (equal in
+  Python, bound as INTEGER or REAL by SQLite) shared one entry, so a
+  watch could yield the rows of the other one. Floats key by `repr`.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for

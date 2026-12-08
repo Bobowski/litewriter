@@ -34,6 +34,19 @@ to ``TableWatch`` alone.
 """
 
 
+def _bind_key(name: str, value: object) -> tuple[str, type, object]:
+    """One parameter in the shared-read key: the value and its type.
+
+    ``1``, ``1.0``, and ``True`` are equal in Python but bind as INTEGER
+    and REAL, so ``WHERE x = :a`` on a TEXT column answers differently.
+    A float keys by ``repr``: ``-0.0`` stays apart from ``0.0``, and NaN
+    equals NaN so its watches still share.
+    """
+    if isinstance(value, float):
+        return (name, float, repr(value))
+    return (name, type(value), value)
+
+
 def _map(rows: _Rows, into: Callable[..., Any]) -> list[Any]:
     if into is tuple:
         return list(rows)
@@ -501,7 +514,9 @@ class Watch[T](_Live):
         try:
             self._key: object = (
                 text,
-                frozenset(bound.items()) if bound else None,
+                frozenset(_bind_key(name, value) for name, value in bound.items())
+                if bound
+                else None,
             )
         except TypeError:
             self._key = None

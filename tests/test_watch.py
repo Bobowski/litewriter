@@ -770,3 +770,18 @@ async def test_watch_tables_on_a_temp_table_says_why(db: LiteWriter) -> None:
         async with db.watch_tables("scratch"):
             pass
     assert info.value.context["table"] == "scratch"
+
+
+async def test_watches_share_only_when_the_bound_types_match(db: LiteWriter) -> None:
+    """``a=1`` and ``a=1.0`` are equal in Python but bind as INTEGER and REAL."""
+    await db.write(lambda tx: tx.execute("INSERT INTO t(body) VALUES ('1'), ('1.0')"))
+    q = "SELECT body FROM t WHERE body = :a ORDER BY id"
+    async with db.watch(q, a=1) as by_int, db.watch(q, a=1.0) as by_float:
+        ints, floats = aiter(by_int), aiter(by_float)
+        assert await anext(ints) == [("1",)]
+        assert await anext(floats) == [("1.0",)]
+        await db.write(
+            lambda tx: tx.execute("INSERT INTO t(body) VALUES ('1'), ('1.0')")
+        )
+        assert await asyncio.wait_for(anext(ints), 2) == [("1",), ("1",)]
+        assert await asyncio.wait_for(anext(floats), 2) == db.query(q, a=1.0)
