@@ -322,33 +322,53 @@ class LiteWriter:
         _no_loop("close()", example="await db.aclose()")
         self._claim_cancel.set()
         try:
-            self._stop()
-            self._checkpoint()
+            busy = self._stop()
+            self._checkpoint(busy)
         finally:
             self._claim.release()
 
-    def _checkpoint(self) -> None:
-        """Fold the WAL once. This thread's reads are already closed."""
+    def _checkpoint(self, busy_reads: int = 0) -> None:
+        """Fold the WAL once. This thread's reads are already closed.
+
+        A read still running on another thread of this process holds the
+        WAL. A TRUNCATE fold would wait out the whole busy timeout for it
+        and then give up, so ``close`` copies what it can without
+        waiting (PASSIVE) and logs that the WAL stays. A read in another
+        process is waited for up to the busy timeout, as before.
+        """
         if not self.path.is_file():
             return
-        connection = connect(self.path, busy_ms=self._busy_ms)
+        log = logging.getLogger("litewriter")
+        if busy_reads:
+            mode, busy_ms = "PASSIVE", 0
+        else:
+            mode, busy_ms = "TRUNCATE", self._busy_ms
+        connection = connect(self.path, busy_ms=busy_ms)
         try:
             try:
-                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                row = connection.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
             except apsw.BusyError:
-                return
+                row = None
         finally:
             connection.close()
+        if busy_reads:
+            log.info(
+                "close: %d read(s) still running on other threads; "
+                "the WAL was not folded",
+                busy_reads,
+            )
+        elif row is None or row[0]:
+            log.info("close: the WAL is busy (a read in another process); not folded")
 
-    def _stop(self) -> None:
+    def _stop(self) -> int:
+        """Stop the writer. The count of reads that were still running."""
         with self._life:
             while self._joining:
                 self._life.wait()
             thread = self._thread
             self._closing = True
             if thread is None:
-                self._reads.seal()
-                return
+                return self._reads.seal()
             self._joining = True
         try:
             self._track.stop_all()
@@ -369,7 +389,7 @@ class LiteWriter:
                 else:
                     with suppress(RuntimeError):
                         loop.call_soon_threadsafe(wake)
-            self._reads.seal()
+            return self._reads.seal()
         finally:
             with self._life:
                 self._joining = False

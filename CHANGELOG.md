@@ -15,6 +15,13 @@
   it in the shared re-read as the answer to that commit, and every
   watch on the query missed the commit. The watch now waits one loop
   turn, after which the snapshot's view has ended.
+- `close()` no longer stalls for the whole busy timeout when another
+  thread of the process is in the middle of a read. That read holds
+  the WAL, so the final fold cannot finish: `close()` now copies what
+  it can without waiting and logs at INFO that the WAL was not folded.
+  Before, it waited the busy timeout (5 s by default), then skipped the
+  fold with no trace. A fold that a read in another process blocks is
+  logged too.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for

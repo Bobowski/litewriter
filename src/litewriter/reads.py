@@ -189,17 +189,28 @@ class ThreadReads:
             with suppress(apsw.Error):
                 st.conn.close()
 
-    def seal(self) -> None:
-        """Refuse new connections. Close every open one, on any thread."""
+    def seal(self) -> int:
+        """Refuse new connections. Close every open one, on any thread.
+
+        A connection in the middle of a read on another thread cannot be
+        closed from here; it closes on that thread's next read. Returns
+        how many such reads were still running.
+        """
         with self._lock:
             self._closed = True
             self._gen += 1
             conns = list(self._conns)
             self._conns.clear()
+        busy = 0
         for conn in conns:
-            with suppress(apsw.Error):
+            try:
                 conn.close(True)
+            except apsw.ThreadingViolationError:
+                busy += 1
+            except apsw.Error:
+                pass
         self.drop_local()
+        return busy
 
 
 class Snapshot:

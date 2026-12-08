@@ -1130,3 +1130,45 @@ def test_the_guard_does_not_fail_a_settled_batch_again(
     finally:
         db.close()
     assert errors == []
+
+
+# The join with t holds a WAL read lock for the whole read.
+LONG_READ = (
+    "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c"
+    " WHERE i < 8000000) SELECT count(*) FROM c, t"
+)
+
+
+def test_close_does_not_wait_on_a_read_in_another_thread(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """close() does not stall for the busy timeout behind a running read.
+
+    The read holds the WAL, so the fold cannot finish. close() returns
+    at once and logs that the WAL stays; the read still completes.
+    """
+    db = LiteWriter(tmp_path / "t.sqlite3", hz=0, schema=SCHEMA, busy_timeout=3)
+    db.start()
+    db.submit(insert, "a").result(timeout=2)
+    out: dict[str, object] = {}
+    opened = threading.Event()
+
+    def reader() -> None:
+        db.value("SELECT 1")
+        opened.set()
+        out["count"] = db.value(LONG_READ)
+
+    worker = threading.Thread(target=reader)
+    worker.start()
+    assert opened.wait(2)
+    time.sleep(0.3)
+    caplog.set_level(logging.INFO, logger="litewriter")
+    started = time.monotonic()
+    db.close()
+    took = time.monotonic() - started
+    alive = worker.is_alive()
+    worker.join()
+    assert took < 1.0
+    assert alive, "the read finished before close; make LONG_READ longer"
+    assert "WAL was not folded" in caplog.text
+    assert out["count"] == 8000000
