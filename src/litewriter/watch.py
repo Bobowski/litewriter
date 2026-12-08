@@ -47,6 +47,15 @@ def _bind_key(name: str, value: object) -> tuple[str, type, object]:
     return (name, type(value), value)
 
 
+def _pinned_error() -> StateError:
+    return StateError(
+        "a watch cannot read while this thread holds a db.snapshot() view",
+        help_text="The snapshot was opened outside the loop, so no task owns "
+        "it and it stays open while the loop runs. Leave the block first.",
+        example="with db.snapshot():\n    rows = db.query(...)\nasyncio.run(main())",
+    )
+
+
 def _map(rows: _Rows, into: Callable[..., Any]) -> list[Any]:
     if into is tuple:
         return list(rows)
@@ -535,6 +544,7 @@ class Watch[T](_Live):
 
     async def __anext__(self) -> list[T]:
         event = self._opened()
+        yielded = False
         while True:
             with self._lock:
                 if self._stop:
@@ -543,8 +553,14 @@ class Watch[T](_Live):
             if gen != self._seen:
                 if self._pinned():
                     # A db.snapshot() block on this thread holds an old
-                    # view. Yield once: the block cannot span the loop,
-                    # so its view ends before the next read.
+                    # view. A block opened in a task ends its view on the
+                    # next loop turn, so yield once. A view still pinned
+                    # after that belongs to no task (opened before the
+                    # loop ran) and never ends while the loop runs: say
+                    # so instead of waiting on it.
+                    if yielded:
+                        raise _pinned_error()
+                    yielded = True
                     await asyncio.sleep(0)
                     continue
                 key = self._key

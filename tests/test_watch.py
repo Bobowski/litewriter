@@ -816,3 +816,25 @@ async def test_a_watch_inside_a_snapshot_does_not_poison_the_shared_read(
             await inside()
         assert await asyncio.wait_for(anext(one), 2) == [(1,)]
         assert await asyncio.wait_for(anext(two), 2) == [(1,)]
+
+
+def test_a_watch_under_a_snapshot_opened_before_the_loop_does_not_spin(
+    db: LiteWriter,
+) -> None:
+    """A snapshot opened before asyncio.run belongs to no task and never ends.
+
+    Before, the watch yielded to the loop forever and used the CPU with
+    no first item. It now raises StateError at once.
+    """
+    import time as clock
+
+    async def first_item() -> object:
+        async with db.watch("SELECT count(*) FROM t") as live:
+            return await asyncio.wait_for(anext(aiter(live)), 1.0)
+
+    with db.snapshot():
+        db.query("SELECT 1")
+        started = clock.monotonic()
+        with pytest.raises(StateError, match=r"holds a db\.snapshot"):
+            asyncio.run(first_item())
+        assert clock.monotonic() - started < 0.5

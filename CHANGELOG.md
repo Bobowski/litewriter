@@ -14,7 +14,9 @@
   thread. Before, that read saw the data from before a commit, stored
   it in the shared re-read as the answer to that commit, and every
   watch on the query missed the commit. The watch now waits one loop
-  turn, after which the snapshot's view has ended.
+  turn, after which the snapshot's view has ended. A snapshot opened
+  before the loop ran belongs to no task and never ends while the loop
+  runs: a watch then raises `StateError` instead of waiting.
 - `close()` no longer stalls for the whole busy timeout when another
   thread of the process is in the middle of a read. That read holds
   the WAL, so the final fold cannot finish: `close()` now copies what
