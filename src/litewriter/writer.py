@@ -52,6 +52,10 @@ type _Outcome = tuple[Future[Any] | AsyncFuture[Any], object, BaseException | No
 
 _local = local()
 
+_SAVEPOINT = "SAVEPOINT litewriter_job"
+_ROLLBACK_TO = "ROLLBACK TO litewriter_job"
+_RELEASE = "RELEASE litewriter_job"
+
 
 def _default_error(exc: BaseException) -> None:
     logging.getLogger("litewriter").error("push failed", exc_info=exc)
@@ -726,9 +730,11 @@ class LiteWriter:
                 before = self._schema_version(write)
                 stale = self._track.check_schema(before)
             tx = Tx(write, self._track if traced else None)
-            for index, job in enumerate(batch):
-                save = f"j{index}"
-                write.execute(f"SAVEPOINT {save}")
+            for job in batch:
+                # One fixed name: each savepoint is released before the
+                # next opens, and the same text stays in the statement
+                # cache. A name per index missed it past the cache size.
+                write.execute(_SAVEPOINT)
                 mark = self._track.mark() if traced else None
                 try:
                     result = job.run(tx)
@@ -743,13 +749,13 @@ class LiteWriter:
                         raise
                     if mark is not None:
                         self._track.restore(mark)
-                    write.execute(f"ROLLBACK TO {save}")
-                    write.execute(f"RELEASE {save}")
+                    write.execute(_ROLLBACK_TO)
+                    write.execute(_RELEASE)
                     results.append((None, exc))
                     continue
                 if not write.in_transaction:
                     raise ended_error()
-                write.execute(f"RELEASE {save}")
+                write.execute(_RELEASE)
                 results.append((result, None))
             self._committing = True
             try:

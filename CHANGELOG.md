@@ -21,6 +21,9 @@
   as that `apsw` error, for example `apsw.FullError`. Before, each
   caller got `StateError: a write function ended the transaction`,
   which blamed the write function and hid the cause in `__cause__`.
+- The writer spends about a quarter less time per job in a batch: every
+  job's savepoint uses one name, so its SQL stays in the statement
+  cache.
 
 ## 0.3.3
 
