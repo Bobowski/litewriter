@@ -270,6 +270,25 @@ def test_compound_tail_goes_on_the_compound() -> None:
         _ = Select("id", from_="a", limit=1).union(Select("id", from_="b")).sql
 
 
+def test_a_compound_member_keeps_its_own_grouping() -> None:
+    """``a.except_(b.union(c))`` removes b and c from a.
+
+    SQLite reads a flat compound left to right, so the nested compound
+    must not render flat: ``a EXCEPT b UNION c`` adds c back.
+    """
+    a = Select("x", from_=raw("(SELECT 1 AS x UNION SELECT 2 UNION SELECT 3)"))
+    b = Select("x", from_=raw("(SELECT 1 AS x)"))
+    c = Select("x", from_=raw("(SELECT 2 AS x)"))
+    q = a.except_(b.union(c)).order_by("x")
+    conn = apsw.Connection(":memory:")
+    assert conn.execute(q.sql, q.params).fetchall() == [(3,)]
+    assert q.sql == (
+        "SELECT x FROM (SELECT 1 AS x UNION SELECT 2 UNION SELECT 3)"
+        " EXCEPT SELECT * FROM (SELECT x FROM (SELECT 1 AS x)"
+        " UNION SELECT x FROM (SELECT 2 AS x)) ORDER BY x"
+    )
+
+
 def test_a_select_nests() -> None:
     inner = Select("id", "body", from_="t", where=col("id") > 0)
     mid = Select("id", from_=inner.as_("i"), limit=5)

@@ -11,6 +11,11 @@
   got `RuntimeError: Event loop is closed` and `on_error` saw it for
   each push, although their writes had committed. The closed loop's
   result is now dropped.
+- A compound passed as a member of another compound keeps its own
+  grouping. `a.except_(b.union(c))` rendered `a EXCEPT b UNION c`,
+  which SQLite reads as `(a EXCEPT b) UNION c` and returns the rows of
+  `c` again. The nested compound now renders as
+  `SELECT * FROM (b UNION c)`.
 
 ## 0.3.3
 

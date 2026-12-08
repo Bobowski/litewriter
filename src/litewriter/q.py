@@ -161,6 +161,11 @@ def _compound(data: dict[str, Any], parts: list[str], ctx: _Ctx) -> None:
 
 def _member(stmt: Stmt, ctx: _Ctx) -> str:
     data = stmt.clauses()
+    if data["kind"] == "compound":
+        # SQLite reads a flat compound left to right and allows no
+        # parentheses around a member. A subquery keeps the grouping:
+        # a.except_(b.union(c)) is not (a EXCEPT b) UNION c.
+        return f"SELECT * FROM ({_render(data, ctx)})"
     stray = [key for key in _TAIL if data.get(key)]
     if stray:
         raise QueryError(
