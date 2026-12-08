@@ -157,6 +157,7 @@ class LiteWriter:
         "_schema_error",
         "_thread",
         "_track",
+        "_vetoed",
         "_wakes",
         "_write",
         "path",
@@ -192,6 +193,7 @@ class LiteWriter:
         self._wakes = LoopWakes()
         self._track = Tracker(self._wakes)
         self._committing = False
+        self._vetoed = False
         self._thread: Thread | None = None
         self._write: apsw.Connection | None = None
         self._reads = ThreadReads(self._busy_ms)
@@ -627,7 +629,10 @@ class LiteWriter:
 
     def _may_commit(self) -> bool:
         """Commit hook: True vetoes. Only the writer may commit a batch."""
-        return not self._committing
+        if self._committing:
+            return False
+        self._vetoed = True
+        return True
 
     def _run(self) -> None:
         _local.writer = True
@@ -710,6 +715,7 @@ class LiteWriter:
     def _commit(self, write: apsw.Connection, batch: list[Job]) -> None:
         """One transaction. Every job gets a savepoint and an outcome."""
         results: list[tuple[object, BaseException | None]] = []
+        self._vetoed = False
         self._track.begin()
         write.execute("BEGIN IMMEDIATE")
         try:
@@ -728,7 +734,13 @@ class LiteWriter:
                     result = job.run(tx)
                 except BaseException as exc:
                     if not write.in_transaction:
-                        raise ended_error() from exc
+                        # SQLite itself rolls back the whole transaction
+                        # on SQLITE_FULL, IOERR, or NOMEM: pass that error
+                        # on. A COMMIT the hook vetoed, or a ROLLBACK, is
+                        # the write function ending the batch.
+                        if self._vetoed or not isinstance(exc, apsw.Error):
+                            raise ended_error() from exc
+                        raise
                     if mark is not None:
                         self._track.restore(mark)
                     write.execute(f"ROLLBACK TO {save}")

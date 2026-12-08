@@ -463,6 +463,35 @@ async def test_a_write_cannot_end_the_transaction(
     assert db.value("SELECT count(*) FROM t") == 1
 
 
+def cap_pages(tx: Tx, extra: int) -> None:
+    pages = tx.value("PRAGMA page_count")
+    tx.execute(f"PRAGMA max_page_count={pages + extra}")
+
+
+def insert_big(tx: Tx) -> None:
+    tx.execute("INSERT INTO t(body) VALUES (hex(randomblob(500000)))")
+
+
+async def test_a_full_disk_reports_the_sqlite_error(db: LiteWriter) -> None:
+    """SQLite rolls back the whole batch on SQLITE_FULL; callers see FullError.
+
+    The write function did not end the transaction, so the callers get
+    the SQLite error, not the StateError about BEGIN and COMMIT.
+    """
+    await db.write(cap_pages, 2)
+    async with one_batch(db):
+        first = asyncio.create_task(db.write(insert, "a"))
+        middle = asyncio.create_task(db.write(insert_big))
+        last = asyncio.create_task(db.write(insert, "b"))
+    for task in (first, middle, last):
+        with pytest.raises(apsw.FullError):
+            await task
+    assert db.value("SELECT count(*) FROM t") == 0
+    await db.write(cap_pages, 100_000)
+    await db.write(insert, "after")
+    assert db.value("SELECT count(*) FROM t") == 1
+
+
 async def test_a_schema_version_failure_fails_only_that_batch(
     db: LiteWriter, monkeypatch: pytest.MonkeyPatch
 ) -> None:

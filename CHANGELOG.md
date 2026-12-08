@@ -16,6 +16,11 @@
   which SQLite reads as `(a EXCEPT b) UNION c` and returns the rows of
   `c` again. The nested compound now renders as
   `SELECT * FROM (b UNION c)`.
+- A full disk (or another error after which SQLite rolls back the whole
+  transaction, such as an I/O error) reaches every caller of the batch
+  as that `apsw` error, for example `apsw.FullError`. Before, each
+  caller got `StateError: a write function ended the transaction`,
+  which blamed the write function and hid the cause in `__cause__`.
 
 ## 0.3.3
 
