@@ -989,8 +989,46 @@ def test_add_column_quotes_the_names(db: LiteWriter) -> None:
 
     assert db.submit(odd).result(timeout=2) is True
     assert db.value("SELECT count(*) FROM t") == 0
-    with pytest.raises(apsw.SQLError, match="no such table"):
+    with pytest.raises(QueryError, match="no such table"):
         db.submit(lambda tx: tx.add_column("nope", "x")).result(timeout=2)
+
+
+def test_add_column_compares_names_as_sqlite_does(db: LiteWriter) -> None:
+    """SQLite folds ASCII letters only: "é" is not "É", "straße" not "STRASSE"."""
+
+    def migrate(tx: Tx) -> list[bool]:
+        tx.execute('ALTER TABLE t ADD COLUMN "É" TEXT')
+        tx.execute('ALTER TABLE t ADD COLUMN "STRASSE" TEXT')
+        return [
+            tx.add_column("t", "é", "TEXT"),
+            tx.add_column("t", "straße", "TEXT"),
+            tx.add_column("t", "BODY", "TEXT"),
+        ]
+
+    assert db.submit(migrate).result(timeout=2) == [True, True, False]
+    names = db.query("SELECT name FROM pragma_table_xinfo('t')", str)
+    assert {"é", "straße"} <= set(names)
+
+
+def test_add_column_errors_are_query_errors(db: LiteWriter) -> None:
+    db.submit(insert, "row").result(timeout=2)
+    db.submit(lambda tx: tx.execute("CREATE VIEW v AS SELECT id FROM t")).result(
+        timeout=2
+    )
+    cases = [
+        (("v", "x", "TEXT"), "plain table"),
+        (("nope", "x", "TEXT"), "no such table"),
+        (("t", "nn", "TEXT NOT NULL"), "refused"),
+        (("t", "inj", "TEXT; CREATE TABLE pwned(x)"), "one column"),
+    ]
+    for args, message in cases:
+        with pytest.raises(QueryError, match=message):
+            db.submit(lambda tx, a=args: tx.add_column(*a)).result(timeout=2)
+    tables = db.query("SELECT name FROM sqlite_schema WHERE type = 'table'", str)
+    assert "pwned" not in tables
+    names = db.query("SELECT name FROM pragma_table_xinfo('t')", str)
+    assert "inj" not in names
+    assert "nn" not in names
 
 
 def test_add_column_in_a_schema_function(tmp_path: Path) -> None:

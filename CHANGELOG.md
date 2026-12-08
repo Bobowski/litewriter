@@ -44,7 +44,11 @@
   miss changes to columns they do not fold in. `TableWatch` is its type.
 - `tx.add_column(table, column, definition)` runs `ALTER TABLE ... ADD
   COLUMN` only when the column is missing and returns whether it did.
-  Generated columns count, and names compare without case. Nine apps
+  Generated columns count. Names compare as SQLite compares them: ASCII
+  letters without case, every other character exactly. `definition` is
+  one column definition: a second statement raises `QueryError`. A
+  missing table, a view, and a definition SQLite refuses (`NOT NULL`
+  with no default on a table with rows) raise `QueryError`. Nine apps
   carry their own copy of this check in their `schema` functions.
 - The WAL file shrinks back to 16 MiB (`journal_size_limit`) when it
   starts over after a checkpoint. Before, one large batch left a WAL of

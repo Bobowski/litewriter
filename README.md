@@ -264,7 +264,7 @@ async with LiteWriter(path, schema=SCHEMA, claim=30) as db:
 
 `schema=` runs once at start, in one transaction, before the first write. It is SQL text, or a function `fn(tx)` when a migration needs to look before it changes something.
 
-`tx.add_column(table, column, definition)` adds a column to a table that may already hold rows, once. It returns `False` when the column is already there; a generated column counts, and names compare without case:
+`tx.add_column(table, column, definition)` adds a column to a table that may already hold rows, once. `definition` is one column definition. It returns `False` when the column is already there; a generated column counts, and names compare as SQLite compares them (ASCII letters without case). A missing table, a view, a second statement, or a definition SQLite refuses raises `QueryError`:
 
 ```python
 def schema(tx: Tx) -> None:

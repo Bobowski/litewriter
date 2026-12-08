@@ -15,6 +15,7 @@ store it. Do not block (hash, HTTP, sleep).
 """
 
 import itertools
+import string
 from collections.abc import Callable, Iterable
 from threading import current_thread
 from typing import Any, overload
@@ -39,6 +40,44 @@ def ended_error() -> StateError:
 
 def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _ascii_fold(name: str) -> str:
+    """SQLite's identifier comparison: ASCII letters fold, nothing else."""
+    return name.translate(_ASCII_LOWER)
+
+
+def _statements(conn: apsw.Connection, text: str) -> int:
+    """How many statements SQLite parses in ``text``: 1, or 2 for more.
+
+    The statements are prepared as EXPLAIN, so nothing runs. The exec
+    trace stops at the second one.
+    """
+    seen = 0
+
+    def trace(_cursor: apsw.Cursor, _sql: str, _bindings: object) -> bool:
+        nonlocal seen
+        seen += 1
+        return seen == 1
+
+    cursor = conn.cursor()
+    cursor.exec_trace = trace
+    try:
+        cursor.execute(text, explain=1).fetchall()
+    except apsw.ExecTraceAbort:
+        pass
+    except apsw.SQLError as exc:
+        raise QueryError(
+            "SQLite refused the new column",
+            context={"detail": str(exc)},
+            example='tx.add_column("tasks", "due", "TEXT")',
+        ) from exc
+    finally:
+        cursor.close()
+    return seen
 
 
 class Tx:
@@ -154,10 +193,16 @@ class Tx:
         """``ALTER TABLE table ADD COLUMN column definition`` unless it exists.
 
         For a ``schema`` function on a file that may hold an older table.
-        True when it added the column. ``definition`` is SQL text, for
-        example ``"TEXT NOT NULL DEFAULT ''"`` or
-        ``"TEXT AS (data->>'day') VIRTUAL"``. Generated columns count as
-        existing, and names compare without case, as SQLite does.
+        True when it added the column. ``definition`` is one column
+        definition, for example ``"TEXT NOT NULL DEFAULT ''"`` or
+        ``"TEXT AS (data->>'day') VIRTUAL"``; a second statement raises
+        ``QueryError``. Generated columns count as existing. Names
+        compare as SQLite compares them: ASCII letters without case,
+        every other character exactly.
+
+        A missing table, a view, or a definition that SQLite refuses
+        (``NOT NULL`` with no default on a table with rows) raises
+        ``QueryError``.
         """
         conn = self._open()
         for name in (table, column):
@@ -167,16 +212,56 @@ class Tx:
                     context={"name": name},
                     example='tx.add_column("tasks", "due", "TEXT")',
                 )
+        if not isinstance(definition, str):
+            raise QueryError(
+                "a column definition is SQL text",
+                context={"definition": definition},
+                example='tx.add_column("tasks", "due", "TEXT")',
+            )
+        kinds = [
+            str(row[0])
+            for row in conn.execute(
+                "SELECT type FROM pragma_table_list WHERE name = ? COLLATE NOCASE"
+                " AND schema != 'temp'",
+                (table,),
+            )
+        ]
+        if not kinds:
+            raise QueryError(
+                "add_column: no such table",
+                context={"table": table},
+                example='tx.add_column("tasks", "due", "TEXT")',
+            )
+        if kinds[0] != "table":
+            raise QueryError(
+                "add_column needs a plain table",
+                context={"table": table, "type": kinds[0]},
+                help_text="SQLite adds columns to tables, not to views or "
+                "virtual tables.",
+            )
         have = {
-            str(row[0]).casefold()
+            _ascii_fold(str(row[0]))
             for row in conn.execute("SELECT name FROM pragma_table_xinfo(?)", (table,))
         }
-        if column.casefold() in have:
+        if _ascii_fold(column) in have:
             return False
         text = f"ALTER TABLE {_quoted(table)} ADD COLUMN {_quoted(column)}"
         if definition:
             text += f" {definition}"
-        self.execute(text)
+        if _statements(conn, text) > 1:
+            raise QueryError(
+                "a column definition is one column, not more SQL",
+                context={"definition": definition},
+                example='tx.add_column("tasks", "due", "TEXT NOT NULL DEFAULT \'\'")',
+            )
+        try:
+            self.execute(text)
+        except apsw.SQLError as exc:
+            raise QueryError(
+                "SQLite refused the new column",
+                context={"table": table, "column": column, "detail": str(exc)},
+                help_text="NOT NULL on a table with rows needs a DEFAULT.",
+            ) from exc
         return True
 
     def last_insert_rowid(self) -> int:
