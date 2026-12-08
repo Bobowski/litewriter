@@ -39,7 +39,9 @@
   grouping. `a.except_(b.union(c))` rendered `a EXCEPT b UNION c`,
   which SQLite reads as `(a EXCEPT b) UNION c` and returns the rows of
   `c` again. The nested compound now renders as
-  `SELECT * FROM (b UNION c)`.
+  `SELECT * FROM (b UNION c)`. As a result an inner compound may carry
+  its own `.order_by`, `.limit`, and `.offset`, which apply to it alone;
+  before, that raised `QueryError`.
 - When SQLite itself rolls back the whole batch for a resource reason,
   every caller gets that `apsw` error: `FullError`, `IOError`,
   `NoMemError`, `BusyError`, `InterruptError`, or `CorruptError`.

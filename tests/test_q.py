@@ -289,6 +289,25 @@ def test_a_compound_member_keeps_its_own_grouping() -> None:
     )
 
 
+def test_an_inner_compound_keeps_its_own_order_and_limit() -> None:
+    """An inner compound with ``.order_by``/``.limit`` used to raise; it renders.
+
+    The limit applies to the inner compound only: of b UNION ALL c
+    ordered by x, one row (1), then a adds its rows.
+    """
+    a = Select("x", from_=raw("(SELECT 7 AS x)"))
+    b = Select("x", from_=raw("(SELECT 3 AS x UNION SELECT 1)"))
+    c = Select("x", from_=raw("(SELECT 2 AS x)"))
+    q = a.union_all(b.union_all(c).order_by("x").limit(1))
+    assert q.sql == (
+        "SELECT x FROM (SELECT 7 AS x) UNION ALL SELECT * FROM"
+        " (SELECT x FROM (SELECT 3 AS x UNION SELECT 1) UNION ALL"
+        " SELECT x FROM (SELECT 2 AS x) ORDER BY x LIMIT :_1)"
+    )
+    conn = apsw.Connection(":memory:")
+    assert sorted(conn.execute(q.sql, q.params).fetchall()) == [(1,), (7,)]
+
+
 def test_a_select_nests() -> None:
     inner = Select("id", "body", from_="t", where=col("id") > 0)
     mid = Select("id", from_=inner.as_("i"), limit=5)
