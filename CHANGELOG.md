@@ -16,11 +16,15 @@
   which SQLite reads as `(a EXCEPT b) UNION c` and returns the rows of
   `c` again. The nested compound now renders as
   `SELECT * FROM (b UNION c)`.
-- A full disk (or another error after which SQLite rolls back the whole
-  transaction, such as an I/O error) reaches every caller of the batch
-  as that `apsw` error, for example `apsw.FullError`. Before, each
-  caller got `StateError: a write function ended the transaction`,
-  which blamed the write function and hid the cause in `__cause__`.
+- When SQLite itself rolls back the whole batch for a resource reason,
+  every caller gets that `apsw` error: `FullError`, `IOError`,
+  `NoMemError`, `BusyError`, `InterruptError`, or `CorruptError`.
+  Before, each caller got `StateError: a write function ended the
+  transaction`, which blamed the write function and hid the cause in
+  `__cause__`. A rollback that a write asks for -- `ROLLBACK`,
+  `RAISE(ROLLBACK, ...)`, `ON CONFLICT ROLLBACK`, `INSERT OR ROLLBACK`
+  -- still gives every caller that `StateError`, never a
+  `ConstraintError` that an innocent write would read as a duplicate.
 - A read whose `into` raises on a row no longer pins the thread's read
   view. The half-read statement kept the read transaction open while
   the exception lived (a log handler or an error tracker keeps it), so

@@ -467,7 +467,40 @@ def rollback_then_write(tx: Tx) -> None:
     tx.execute("INSERT INTO t(body) VALUES ('sneak')")
 
 
-@pytest.mark.parametrize("job", [commit_now, end_now, rollback_then_write])
+ROLLBACK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS u(id INTEGER PRIMARY KEY, v TEXT UNIQUE ON CONFLICT ROLLBACK);
+CREATE TABLE IF NOT EXISTS g(x);
+CREATE TRIGGER IF NOT EXISTS gr BEFORE INSERT ON g
+BEGIN SELECT RAISE(ROLLBACK, 'trigger says no'); END;
+"""
+
+
+def trigger_rollback(tx: Tx) -> None:
+    tx.execute(ROLLBACK_SCHEMA)
+    tx.execute("INSERT INTO g VALUES (1)")
+
+
+def unique_rollback(tx: Tx) -> None:
+    tx.execute(ROLLBACK_SCHEMA)
+    tx.execute("INSERT INTO u(v) VALUES ('a')")
+    tx.execute("INSERT INTO u(v) VALUES ('a')")
+
+
+def insert_or_rollback(tx: Tx) -> None:
+    tx.execute("INSERT OR ROLLBACK INTO t(id, body) VALUES (1, 'x'), (1, 'y')")
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        commit_now,
+        end_now,
+        rollback_then_write,
+        trigger_rollback,
+        unique_rollback,
+        insert_or_rollback,
+    ],
+)
 async def test_a_write_cannot_end_the_transaction(
     db: LiteWriter, job: Callable[[Tx], None]
 ) -> None:

@@ -56,6 +56,24 @@ _SAVEPOINT = "SAVEPOINT litewriter_job"
 _ROLLBACK_TO = "ROLLBACK TO litewriter_job"
 _RELEASE = "RELEASE litewriter_job"
 
+_ENGINE_ROLLBACK = (
+    apsw.FullError,
+    apsw.IOError,
+    apsw.NoMemError,
+    apsw.BusyError,
+    apsw.InterruptError,
+    apsw.CorruptError,
+)
+"""Errors after which SQLite may roll back the whole transaction itself.
+
+FULL, IOERR (every extended IOERR_* code maps here), NOMEM, and BUSY
+are the codes SQLite documents for an automatic rollback;
+INTERRUPT rolls back an interrupted write in a transaction. CORRUPT is
+the file, not the write function. A ConstraintError never belongs here:
+RAISE(ROLLBACK) and ON CONFLICT ROLLBACK are a write's own choice, and
+apps read ConstraintError as "this row already exists".
+"""
+
 
 def _default_error(exc: BaseException) -> None:
     logging.getLogger("litewriter").error("push failed", exc_info=exc)
@@ -803,11 +821,12 @@ class LiteWriter:
                     result = job.run(tx)
                 except BaseException as exc:
                     if not write.in_transaction:
-                        # SQLite itself rolls back the whole transaction
-                        # on SQLITE_FULL, IOERR, or NOMEM: pass that error
-                        # on. A COMMIT the hook vetoed, or a ROLLBACK, is
-                        # the write function ending the batch.
-                        if self._vetoed or not isinstance(exc, apsw.Error):
+                        # The engine itself rolled back for a resource
+                        # reason: pass that error on. Anything else -- a
+                        # vetoed COMMIT, a ROLLBACK, RAISE(ROLLBACK), or
+                        # ON CONFLICT ROLLBACK -- is the write ending the
+                        # batch, and every job gets the same StateError.
+                        if self._vetoed or not isinstance(exc, _ENGINE_ROLLBACK):
                             raise ended_error() from exc
                         raise
                     if mark is not None:
