@@ -23,7 +23,9 @@
   it can without waiting and logs at INFO that the WAL was not folded.
   Before, it waited the busy timeout (5 s by default), then skipped the
   fold with no trace. A fold that a read in another process blocks is
-  logged too.
+  logged too, and so is a fold whose connection could not open because
+  another connection held the file: before, that open raised
+  `apsw.BusyError` out of `close()`.
 - The claim no longer drops while a writer runs. The claim belongs to
   the `LiteWriter` object: it is held from the moment `start()` begins
   to boot until the `close()` after it ends, and `start()` and

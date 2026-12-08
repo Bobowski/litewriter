@@ -384,14 +384,23 @@ class LiteWriter:
             mode, busy_ms = "PASSIVE", 0
         else:
             mode, busy_ms = "TRUNCATE", self._busy_ms
-        connection = connect(self.path, busy_ms=busy_ms)
+        row: tuple[object, ...] | None = None
         try:
+            # Opening runs pragmas; another connection's open or last
+            # close (which deletes the WAL) can make that busy too.
+            connection = connect(self.path, busy_ms=busy_ms)
+        except apsw.BusyError:
+            connection = None
+        if connection is not None:
             try:
-                row = connection.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
-            except apsw.BusyError:
-                row = None
-        finally:
-            connection.close()
+                try:
+                    row = connection.execute(
+                        f"PRAGMA wal_checkpoint({mode})"
+                    ).fetchone()
+                except apsw.BusyError:
+                    row = None
+            finally:
+                connection.close()
         if busy_reads:
             log.info(
                 "close: %d read(s) still running on other threads; "
@@ -399,7 +408,7 @@ class LiteWriter:
                 busy_reads,
             )
         elif row is None or row[0]:
-            log.info("close: the WAL is busy (a read in another process); not folded")
+            log.info("close: the WAL is busy (another connection); not folded")
 
     def _stop(self) -> None:
         """Stop the writer and fold the WAL. The caller holds ``_cycle``."""

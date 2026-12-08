@@ -1184,3 +1184,30 @@ def test_add_column_accepts_a_trailing_comment(db: LiteWriter) -> None:
         ]
 
     assert db.submit(migrate).result(timeout=2) == [True, True]
+
+
+def test_a_busy_fold_connection_does_not_fail_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Opening the fold connection can be busy; close() skips the fold and logs.
+
+    Another object's start or last close on the same file made the
+    open's pragmas raise BusyError out of close().
+    """
+    import litewriter.writer as writer_mod
+
+    path = tmp_path / "t.sqlite3"
+    db = LiteWriter(path, hz=0, schema=SCHEMA)
+    db.start()
+    db.submit(insert, "a").result(timeout=2)
+    real = writer_mod.connect
+
+    def busy_open(target: str | Path, *, readonly: bool = False, busy_ms: int = 5000):
+        if not readonly:
+            raise apsw.BusyError("database is locked")
+        return real(target, readonly=readonly, busy_ms=busy_ms)
+
+    caplog.set_level(logging.INFO, logger="litewriter")
+    monkeypatch.setattr(writer_mod, "connect", busy_open)
+    db.close()
+    assert "not folded" in caplog.text
