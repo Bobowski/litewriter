@@ -672,3 +672,91 @@ async def test_a_commit_during_the_reread_is_not_lost(
         if rows == [(1, "first")]:
             rows = await asyncio.wait_for(anext(it), 2)
         assert rows == [(1, "first"), (2, "late")]
+
+
+async def test_watch_tables_wakes_on_insert_update_and_delete(
+    db: LiteWriter,
+) -> None:
+    def update(tx: Tx) -> None:
+        tx.execute("UPDATE t SET body = 'new'")
+
+    def delete(tx: Tx) -> None:
+        tx.execute("DELETE FROM t")
+
+    async with db.watch_tables("t") as changes:
+        it = aiter(changes)
+        assert await anext(it) == 0
+        await db.write(insert, "a")
+        assert await asyncio.wait_for(anext(it), 2) == 1
+        await db.write(update)
+        assert await asyncio.wait_for(anext(it), 2) == 2
+        await db.write(delete)
+        assert await asyncio.wait_for(anext(it), 2) == 3
+
+
+async def test_watch_tables_ignores_other_tables(db: LiteWriter) -> None:
+    await db.write(
+        lambda tx: tx.execute("CREATE TABLE u(id INTEGER PRIMARY KEY, body)")
+    )
+    async with db.watch_tables("t") as changes:
+        it = aiter(changes)
+        assert await anext(it) == 0
+        await db.write(insert_u, "other")
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(it), 0.2)
+
+
+async def test_watch_tables_folds_a_burst(db: LiteWriter) -> None:
+    async with db.watch_tables("t") as changes:
+        it = aiter(changes)
+        assert await anext(it) == 0
+        for body in ("a", "b", "c"):
+            await db.write(insert, body)
+        assert await asyncio.wait_for(anext(it), 2) == 3
+
+
+async def test_watch_tables_skips_a_rolled_back_write(db: LiteWriter) -> None:
+    def fails(tx: Tx) -> None:
+        insert(tx, "gone")
+        raise ValueError("no")
+
+    async with db.watch_tables("t") as changes:
+        it = aiter(changes)
+        assert await anext(it) == 0
+        with pytest.raises(ValueError, match="no"):
+            await db.write(fails)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(it), 0.2)
+
+
+async def test_watch_tables_on_a_view_wakes_on_its_table(db: LiteWriter) -> None:
+    await db.write(lambda tx: tx.execute("CREATE VIEW bodies AS SELECT body FROM t"))
+    async with db.watch_tables("bodies") as changes:
+        assert "t" in changes.tables
+        it = aiter(changes)
+        assert await anext(it) == 0
+        await db.write(insert, "a")
+        assert await asyncio.wait_for(anext(it), 2) == 1
+
+
+async def test_watch_tables_rejects_a_missing_table(db: LiteWriter) -> None:
+    with pytest.raises(QueryError, match="prepare"):
+        async with db.watch_tables("nope"):
+            pass
+    with pytest.raises(QueryError, match="needs a table"):
+        db.watch_tables()
+    with pytest.raises(QueryError, match="prepare"):
+        async with db.watch_tables('t"; DROP TABLE t; --'):
+            pass
+    assert db.value("SELECT count(*) FROM t") == 0
+
+
+async def test_close_stops_watch_tables(tmp_path) -> None:
+    writer = LiteWriter(tmp_path / "w.sqlite3", hz=0, schema="CREATE TABLE t(x)")
+    await asyncio.to_thread(writer.start)
+    async with writer.watch_tables("t") as changes:
+        it = aiter(changes)
+        assert await anext(it) == 0
+        await writer.aclose()
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(it), 2)

@@ -8,7 +8,7 @@ from litewriter.build import Delete, Insert, Select, Update
 from litewriter.errors import ClaimBusy, LiteError, QueryError, StateError
 from litewriter.expr import BuiltinName, case, col, fn, lit, param, raw
 from litewriter.tx import Tx
-from litewriter.watch import Watch
+from litewriter.watch import TableWatch, Watch
 from litewriter.writer import LiteWriter
 
 __all__ = [
@@ -21,6 +21,7 @@ __all__ = [
     "QueryError",
     "Select",
     "StateError",
+    "TableWatch",
     "Tx",
     "Update",
     "Watch",

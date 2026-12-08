@@ -153,6 +153,24 @@ async with db.watch(q, room=8) as live:
 - Watches cost nothing while none is open: the writer records changes only while a watch exists.
 - `db.watch(q, Message, room=8)` builds rows the same way as `db.query`.
 
+### `db.watch_tables`
+
+A page that shows many queries does not need one watch per query, nor a
+marker query that only exists to change. `db.watch_tables` wakes on any
+commit that inserts, deletes, or updates a row of the tables you name.
+It reads nothing: you read again on each item.
+
+```python
+async with db.watch_tables("payments", "categories") as changes:
+    async for _ in changes:
+        render(page(db))
+```
+
+- The first item comes at once. Each item is the count of matching commits since the watch opened, so the first item is `0`.
+- Commits that land while the consumer is busy fold into one item.
+- A view stands for the tables it reads. A missing table raises `QueryError`.
+- It does not compare rows. An update that writes the same value still wakes it.
+
 ## Query builder
 
 The builder is optional. SQL text works everywhere. Use the builder when you compose one query into several.

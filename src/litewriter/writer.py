@@ -45,7 +45,7 @@ from litewriter.q import as_into, merge, one, rows, run, value
 from litewriter.reads import Snapshot, ThreadReads
 from litewriter.tx import Tx, ended_error
 from litewriter.wake import LoopWakes, running_loop
-from litewriter.watch import Tracker, Watch
+from litewriter.watch import TableWatch, Tracker, Watch
 
 type OnError = Callable[[BaseException], None]
 type _Outcome = tuple[Future[Any] | AsyncFuture[Any], object, BaseException | None]
@@ -516,6 +516,40 @@ class LiteWriter:
             prepare=self._watch_deps,
             conn=self._conn,
         )
+
+    def watch_tables(self, *tables: str) -> TableWatch:
+        """Wake after each commit that changes one of ``tables``.
+
+        It reads nothing: render from your own reads on each item. An
+        insert, a delete, or an update of any column counts. A view
+        stands for the tables it reads. The first item comes at once::
+
+            async with db.watch_tables("payments", "categories") as changes:
+                async for _ in changes:
+                    render()
+        """
+        if not tables:
+            raise QueryError(
+                "watch_tables needs a table",
+                example='db.watch_tables("messages")',
+            )
+        for name in tables:
+            if not isinstance(name, str) or not name:
+                raise QueryError(
+                    "a table is a name",
+                    context={"table": name},
+                    example='db.watch_tables("messages")',
+                )
+        return TableWatch(self._track, tables, prepare=self._table_deps)
+
+    def _table_deps(self, names: tuple[str, ...]) -> frozenset[str]:
+        self._require_started()
+        found: set[str] = set()
+        for name in names:
+            quoted = '"' + name.replace('"', '""') + '"'
+            tables, _ = self._dependencies(f"SELECT * FROM {quoted}")
+            found.update(tables)
+        return frozenset(found)
 
     def _watch_deps(
         self, text: str

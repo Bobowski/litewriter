@@ -26,6 +26,13 @@ type _Mark = tuple[frozenset[str], frozenset[tuple[str, str]], bool]
 type _Rows = tuple[tuple[Any, ...], ...]
 type _Deps = tuple[frozenset[str], frozenset[tuple[str, str]]]
 
+ANY_COLUMN = ""
+"""A column key that matches an update of any column of its table.
+
+The read side never records an empty column name, so this key belongs
+to ``TableWatch`` alone.
+"""
+
 
 def _map(rows: _Rows, into: Callable[..., Any]) -> list[Any]:
     if into is tuple:
@@ -70,7 +77,7 @@ class Tracker:
         self._changed_tables: set[str] = set()
         self._changed_columns: set[tuple[str, str]] = set()
         self._watch_lock = Lock()
-        self._watches: dict[int, Watch[Any]] = {}
+        self._watches: dict[int, _Live] = {}
         self._watch_ids = 0
 
     def live(self) -> bool:
@@ -305,6 +312,10 @@ class Tracker:
                     hit = self._by_column.get(column)
                     if hit:
                         ids.update(hit)
+                for table in {table for table, _ in self._changed_columns}:
+                    hit = self._by_column.get((table, ANY_COLUMN))
+                    if hit:
+                        ids.update(hit)
                 found = [self._watches[wid] for wid in ids if wid in self._watches]
         notes: list[tuple[AbstractEventLoop, Callable[[], None]]] = []
         for watch in found:
@@ -314,7 +325,7 @@ class Tracker:
         if notes:
             deliver(self.wakes, notes)
 
-    def add(self, watch: Watch[Any]) -> None:
+    def add(self, watch: _Live) -> None:
         with self._watch_lock:
             if self._stopped:
                 raise StateError("the writer is closed")
@@ -326,7 +337,7 @@ class Tracker:
             for column in watch.columns:
                 self._by_column.setdefault(column, set()).add(watch.wid)
 
-    def drop(self, watch: Watch[Any]) -> None:
+    def drop(self, watch: _Live) -> None:
         with self._watch_lock:
             self._watches.pop(watch.wid, None)
             for table in watch.tables:
@@ -355,27 +366,18 @@ class Tracker:
             watch.stop()
 
 
-class Watch[T]:
-    """One live query. Use it as ``async with db.watch(q) as live``.
+class _Live:
+    """What ``Tracker`` wakes: a commit counter, an event, and a stop.
 
-    ``into`` builds each row the way ``db.query`` does. ``into`` runs
-    only when the raw rows change.
+    ``tables`` wake the watch on an insert or a delete, ``columns`` on an
+    update. The subclass opens it on a running loop with ``_open``.
     """
 
     __slots__ = (
-        "_bound",
-        "_conn",
         "_event",
         "_gen",
-        "_have",
-        "_into",
-        "_key",
-        "_last",
         "_lock",
         "_loop",
-        "_prepare",
-        "_seen",
-        "_sql",
         "_stop",
         "_track",
         "columns",
@@ -383,45 +385,23 @@ class Watch[T]:
         "wid",
     )
 
-    def __init__(
-        self,
-        track: Tracker,
-        text: str,
-        bound: Params | None,
-        into: Callable[..., T],
-        *,
-        prepare: Callable[[str], _Deps],
-        conn: Callable[[], apsw.Connection],
-    ) -> None:
+    def __init__(self, track: Tracker) -> None:
         self._track = track
-        self._sql = text
-        self._bound = bound
-        self._into = into
-        self._prepare = prepare
-        self._conn = conn
-        try:
-            self._key: object = (
-                text,
-                frozenset(bound.items()) if bound else None,
-            )
-        except TypeError:
-            self._key = None
         self.tables: frozenset[str] = frozenset()
         self.columns: frozenset[tuple[str, str]] = frozenset()
         self.wid = 0
         self._gen = 0
-        self._seen = -1
-        self._have = False
         self._stop = False
         self._lock = Lock()
         self._loop: AbstractEventLoop | None = None
         self._event: asyncio.Event | None = None
-        self._last: tuple[tuple[Any, ...], ...] = ()
 
-    async def __aenter__(self) -> Self:
+    def _check_new(self) -> None:
         if self._event is not None:
             raise StateError("this watch is already open")
-        self.tables, self.columns = self._prepare(self._sql)
+
+    def _open(self) -> None:
+        """Register on the running loop. Call after ``tables`` are set."""
         loop = asyncio.get_running_loop()
         self._track.wakes.ensure(loop)
         self._loop = loop
@@ -432,7 +412,6 @@ class Watch[T]:
             self._loop = None
             self._event = None
             raise
-        return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         self._track.drop(self)
@@ -441,43 +420,14 @@ class Watch[T]:
     def __aiter__(self) -> Self:
         return self
 
-    async def __anext__(self) -> list[T]:
+    def _opened(self) -> asyncio.Event:
         event = self._event
         if event is None:
             raise StateError(
                 "open the watch with async with",
                 example="async with db.watch(doc) as live:\n    async for rows in live:\n        ...",
             )
-        while True:
-            with self._lock:
-                if self._stop:
-                    raise StopAsyncIteration
-                gen = self._gen
-            if gen != self._seen:
-                key = self._key
-                rows = (
-                    self._read()
-                    if key is None
-                    else self._track.read_shared(key, self._read)
-                )
-                with self._lock:
-                    if self._stop:
-                        raise StopAsyncIteration
-                    now = self._gen
-                if now != gen:
-                    continue
-                self._seen = gen
-                if not self._have or rows != self._last:
-                    self._have = True
-                    self._last = rows
-                    return _map(rows, self._into)
-            event.clear()
-            with self._lock:
-                if self._stop:
-                    raise StopAsyncIteration
-                if self._gen != self._seen:
-                    continue
-            await event.wait()
+        return event
 
     def advance(self) -> tuple[AbstractEventLoop, Callable[[], None]] | None:
         """Count this commit. The caller sets the event on the returned loop."""
@@ -512,6 +462,143 @@ class Watch[T]:
             return
         self._track.wakes.post(loop, fn)
 
+
+class Watch[T](_Live):
+    """One live query. Use it as ``async with db.watch(q) as live``.
+
+    ``into`` builds each row the way ``db.query`` does. ``into`` runs
+    only when the raw rows change.
+    """
+
+    __slots__ = (
+        "_bound",
+        "_conn",
+        "_have",
+        "_into",
+        "_key",
+        "_last",
+        "_prepare",
+        "_seen",
+        "_sql",
+    )
+
+    def __init__(
+        self,
+        track: Tracker,
+        text: str,
+        bound: Params | None,
+        into: Callable[..., T],
+        *,
+        prepare: Callable[[str], _Deps],
+        conn: Callable[[], apsw.Connection],
+    ) -> None:
+        super().__init__(track)
+        self._sql = text
+        self._bound = bound
+        self._into = into
+        self._prepare = prepare
+        self._conn = conn
+        try:
+            self._key: object = (
+                text,
+                frozenset(bound.items()) if bound else None,
+            )
+        except TypeError:
+            self._key = None
+        self._seen = -1
+        self._have = False
+        self._last: tuple[tuple[Any, ...], ...] = ()
+
+    async def __aenter__(self) -> Self:
+        self._check_new()
+        self.tables, self.columns = self._prepare(self._sql)
+        self._open()
+        return self
+
+    async def __anext__(self) -> list[T]:
+        event = self._opened()
+        while True:
+            with self._lock:
+                if self._stop:
+                    raise StopAsyncIteration
+                gen = self._gen
+            if gen != self._seen:
+                key = self._key
+                rows = (
+                    self._read()
+                    if key is None
+                    else self._track.read_shared(key, self._read)
+                )
+                with self._lock:
+                    if self._stop:
+                        raise StopAsyncIteration
+                    now = self._gen
+                if now != gen:
+                    continue
+                self._seen = gen
+                if not self._have or rows != self._last:
+                    self._have = True
+                    self._last = rows
+                    return _map(rows, self._into)
+            event.clear()
+            with self._lock:
+                if self._stop:
+                    raise StopAsyncIteration
+                if self._gen != self._seen:
+                    continue
+            await event.wait()
+
     def _read(self) -> tuple[tuple[Any, ...], ...]:
         """The raw rows. ``into`` builds objects only on a real change."""
         return tuple(run(self._conn(), self._sql, self._bound))
+
+
+class TableWatch(_Live):
+    """Wake on any commit that changes a table. ``db.watch_tables(...)``.
+
+    It reads nothing. The first item comes at once, then one item after
+    each commit that inserts, deletes, or updates a row of a watched
+    table. Commits that land while the consumer is busy fold into one
+    item. Each item is the count of those commits since the watch
+    opened, so the first item is ``0``.
+    """
+
+    __slots__ = ("_names", "_prepare", "_seen")
+
+    def __init__(
+        self,
+        track: Tracker,
+        names: tuple[str, ...],
+        *,
+        prepare: Callable[[tuple[str, ...]], frozenset[str]],
+    ) -> None:
+        super().__init__(track)
+        self._names = names
+        self._prepare = prepare
+        self._seen = -1
+
+    async def __aenter__(self) -> Self:
+        self._check_new()
+        tables = self._prepare(self._names)
+        self.tables = tables
+        self.columns = frozenset((table, ANY_COLUMN) for table in tables)
+        self._open()
+        return self
+
+    async def __anext__(self) -> int:
+        event = self._opened()
+        while True:
+            with self._lock:
+                if self._stop:
+                    raise StopAsyncIteration
+                gen = self._gen
+                if gen != self._seen:
+                    self._seen = gen
+                    return gen
+            event.clear()
+            with self._lock:
+                if self._stop:
+                    raise StopAsyncIteration
+                if self._gen != self._seen:
+                    continue
+            await event.wait()

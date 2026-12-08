@@ -21,6 +21,12 @@
   as that `apsw` error, for example `apsw.FullError`. Before, each
   caller got `StateError: a write function ended the transaction`,
   which blamed the write function and hid the cause in `__cause__`.
+- `db.watch_tables(*tables)` wakes after each commit that inserts,
+  deletes, or updates a row of the named tables (a view stands for its
+  tables). It reads nothing, so a page that shows many queries can
+  read again on each item. It replaces the marker queries that apps
+  watch only to be woken, which read whole tables on every commit and
+  miss changes to columns they do not fold in. `TableWatch` is its type.
 - The writer spends about a quarter less time per job in a batch: every
   job's savepoint uses one name, so its SQL stays in the statement
   cache.
