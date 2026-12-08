@@ -780,3 +780,43 @@ async def test_start_with_a_claim_wait_refuses_the_loop(tmp_path: Path) -> None:
     writer = LiteWriter(tmp_path / "t.sqlite3", claim=30)
     with pytest.raises(StateError, match="block the event loop"):
         writer.start()
+
+
+def test_a_closed_caller_loop_does_not_fail_its_batch(tmp_path: Path) -> None:
+    """A caller loop that closed before the commit does not touch the batch.
+
+    That task still awaits its write when the loop closes. The writer
+    drops that one result. The other writes of the batch committed, so
+    their callers get their own results, not the closed loop's error.
+    """
+    errors: list[BaseException] = []
+    db = LiteWriter(tmp_path / "t.sqlite3", hz=0, schema=SCHEMA, on_error=errors.append)
+    db.start()
+    holding = threading.Event()
+    release = threading.Event()
+
+    def hold(_tx: Tx) -> None:
+        holding.set()
+        release.wait(timeout=2)
+
+    try:
+        blocker = db.submit(hold)
+        assert holding.wait(2)
+        loop = asyncio.new_event_loop()
+        task = loop.create_task(db.write(insert, "orphan"))
+        loop.run_until_complete(asyncio.sleep(0))
+        # Close the loop with the task still pending: no cancel reaches it.
+        loop.close()
+        sibling = db.submit(insert, "sibling")
+        db.push(insert, "pushed")
+        release.set()
+        blocker.result(timeout=2)
+        assert sibling.result(timeout=2) == 2
+        assert db.submit(insert, "after").result(timeout=2) == 4
+        rows = db.query("SELECT body FROM t ORDER BY id")
+    finally:
+        release.set()
+        db.close()
+    assert errors == []
+    assert not task.done()
+    assert rows == [("orphan",), ("sibling",), ("pushed",), ("after",)]

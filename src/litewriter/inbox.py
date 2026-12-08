@@ -114,7 +114,13 @@ def settle(
     result: object,
     error: BaseException | None,
 ) -> None:
-    """Deliver one job's outcome. A cancelled waiter is skipped."""
+    """Deliver one job's outcome. A cancelled waiter is skipped.
+
+    An asyncio future whose loop closed while its task still waited
+    raises ``RuntimeError`` when it schedules that task. Nobody can
+    receive the outcome, so it is dropped: the error must not reach
+    the writer, which would fail the rest of the batch with it.
+    """
     if future.done():
         return
     try:
@@ -124,3 +130,6 @@ def settle(
             future.set_result(result)
     except InvalidStateError, AsyncSettled:
         pass
+    except RuntimeError:
+        if not isinstance(future, AsyncFuture):
+            raise

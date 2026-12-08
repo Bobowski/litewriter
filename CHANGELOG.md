@@ -6,6 +6,11 @@
   The shared re-read stored its rows under the commit counter from
   after the read, so the next wake took those old rows as fresh and
   did not yield the new change until a later commit.
+- A write whose event loop closed while its task still waited no longer
+  fails the rest of its batch. Before, the other callers of that batch
+  got `RuntimeError: Event loop is closed` and `on_error` saw it for
+  each push, although their writes had committed. The closed loop's
+  result is now dropped.
 
 ## 0.3.3
 
