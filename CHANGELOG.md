@@ -35,7 +35,11 @@
   with `StateError("the writer thread failed")`, and refuses new ones.
   One such error was a caller that set the result of its own `submit`
   future: the writer thread died on it. That write now runs, the same
-  as a done asyncio future.
+  as a done asyncio future. `db.failure` holds the error that ended
+  the thread (`None` while it runs), for a health check; `close()` then
+  `start()` recovers and clears it. The guard skips jobs whose outcome
+  was already delivered, so a push that committed never gets a false
+  `on_error`.
 - `db.watch_tables(*tables)` wakes after each commit that inserts,
   deletes, or updates a row of the named tables (a view stands for its
   tables). It reads nothing and filters no rows; each item is `None`.

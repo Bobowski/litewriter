@@ -167,6 +167,7 @@ class LiteWriter:
         "_claim_timeout",
         "_closing",
         "_committing",
+        "_failure",
         "_hz",
         "_inbox",
         "_joining",
@@ -225,6 +226,7 @@ class LiteWriter:
         self._pace = Event()
         self._ready = Event()
         self._boot_error: BaseException | None = None
+        self._failure: BaseException | None = None
         self._schema_error: BaseException | None = None
 
     @property
@@ -240,6 +242,16 @@ class LiteWriter:
         self._hz = check_seconds(
             value, "hz", "LiteWriter(path, hz=60)\nLiteWriter(path, hz=0)  # no floor"
         )
+
+    @property
+    def failure(self) -> BaseException | None:
+        """The error that ended the writer thread, or None while it runs.
+
+        A health check reads it. After a failure, writes raise
+        ``StateError``; recover with ``close()`` (or ``await
+        db.aclose()``) and then ``start()``, which clears it.
+        """
+        return self._failure
 
     def start(self) -> None:
         """Take the claim (if ``claim=`` was given) and start the thread.
@@ -274,6 +286,7 @@ class LiteWriter:
             self._ready.clear()
             self._boot_error = None
             self._schema_error = None
+            self._failure = None
             self._inbox.reopen()
             self._thread = Thread(target=self._run, name="litewriter", daemon=True)
             self._thread.start()
@@ -697,8 +710,8 @@ class LiteWriter:
             if not self._thread.is_alive():
                 raise StateError(
                     "the writer thread failed",
-                    help_text="The litewriter log holds the error. Close and start again.",
-                )
+                    help_text="db.failure holds the error. Close and start again.",
+                ) from self._failure
 
     def _may_commit(self) -> bool:
         """Commit hook: True vetoes. Only the writer may commit a batch."""
@@ -735,10 +748,14 @@ class LiteWriter:
             logging.getLogger("litewriter").error(
                 "the writer thread failed", exc_info=exc
             )
+            self._failure = exc
             failed = StateError("the writer thread failed")
             failed.__cause__ = exc
             rest = taken + self._inbox.close()
-            late = [job for job in rest if job is not None]
+            # A job already settled committed or failed on its own: it
+            # must not get this error too (a push would see a false
+            # on_error).
+            late = [job for job in rest if job is not None and not job.settled]
             if late:
                 self._wake(late, None, failed)
         finally:
@@ -877,24 +894,32 @@ class LiteWriter:
         shared_error: BaseException | None,
     ) -> None:
         grouped: dict[AbstractEventLoop, list[_Outcome]] = {}
+        posted: dict[AbstractEventLoop, list[Job]] = {}
         for index, job in enumerate(batch):
+            if job.settled:
+                continue
             if results is not None:
                 result, error = results[index]
             else:
                 result, error = None, shared_error
             future = job.future
             if future is None:
+                job.settled = True
                 if error is not None:
                     with suppress(BaseException):
                         self._on_error(error)
                 continue
             loop = job.loop
             if loop is None or loop.is_closed():
+                job.settled = True
                 settle(future, result, error)
                 continue
             grouped.setdefault(loop, []).append((future, result, error))
+            posted.setdefault(loop, []).append(job)
         for loop, items in grouped.items():
             self._wakes.post(loop, partial(_finish, items))
+            for job in posted[loop]:
+                job.settled = True
 
     def _schema_version(self, write: apsw.Connection) -> tuple[int, int]:
         """The main and temp schema versions. DDL bumps one of them."""

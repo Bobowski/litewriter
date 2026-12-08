@@ -1047,3 +1047,86 @@ def test_add_column_in_a_schema_function(tmp_path: Path) -> None:
         again.start()
         assert again.one("SELECT body, done FROM t") == ("kept", 0)
         again.close()
+
+
+def test_failure_reports_a_dead_writer_and_start_clears_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litewriter.inbox import Job
+
+    schema = SCHEMA.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS")
+    db = LiteWriter(tmp_path / "t.sqlite3", hz=0, schema=schema)
+    db.start()
+    assert db.failure is None
+    real = Job.claim
+    calls = {"n": 0}
+
+    def broken_once(job: Job) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise MemoryError("simulated")
+        return real(job)
+
+    monkeypatch.setattr(Job, "claim", broken_once)
+    with pytest.raises(StateError, match="writer thread failed"):
+        db.submit(insert, "lost").result(timeout=2)
+    assert isinstance(db.failure, MemoryError)
+    db.close()
+    db.start()
+    try:
+        assert db.failure is None
+        assert db.submit(insert, "back").result(timeout=2) == 1
+    finally:
+        db.close()
+
+
+def test_the_guard_does_not_fail_a_settled_batch_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error after a batch committed must not reach that batch's callers.
+
+    The push committed, so ``on_error`` must not see the guard's error
+    for it, and the settled submit keeps its result.
+    """
+    from litewriter.inbox import Inbox
+
+    errors: list[BaseException] = []
+    db = LiteWriter(tmp_path / "t.sqlite3", hz=5, schema=SCHEMA, on_error=errors.append)
+    db.start()
+    holding = threading.Event()
+    release = threading.Event()
+
+    def hold(_tx: Tx) -> None:
+        holding.set()
+        release.wait(timeout=2)
+
+    real = Inbox.waiting
+    calls = {"n": 0}
+
+    def broken(inbox: Inbox) -> bool:
+        # The first call follows the blocker's batch; the second follows
+        # the batch of the push and the submit, after it committed.
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("after the commit")
+        return real(inbox)
+
+    try:
+        blocker = db.submit(hold)
+        assert holding.wait(2)
+        db.push(insert, "pushed")
+        kept = db.submit(insert, "kept")
+        monkeypatch.setattr(Inbox, "waiting", broken)
+        release.set()
+        blocker.result(timeout=2)
+        assert kept.result(timeout=2) == 2
+        for _ in range(200):
+            if "writer thread failed" in caplog.text:
+                break
+            time.sleep(0.01)
+        assert "writer thread failed" in caplog.text
+    finally:
+        db.close()
+    assert errors == []

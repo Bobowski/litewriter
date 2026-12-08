@@ -35,6 +35,8 @@ class Job:
     kwargs: dict[str, Any]
     future: Future[Any] | AsyncFuture[Any] | None
     loop: AbstractEventLoop | None
+    settled: bool = False
+    """True once the writer delivered this job's outcome (or handed it on)."""
 
     def run(self, tx: object) -> object:
         if self.kwargs:

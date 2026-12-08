@@ -278,6 +278,10 @@ def schema(tx: Tx) -> None:
 
 Every connection uses WAL, `synchronous=NORMAL`, `foreign_keys=ON`, a 64 MiB page cache, and a 1 GiB memory map. The WAL file shrinks back to 16 MiB when it starts over after a checkpoint, so one large batch does not keep its disk space until `close()`.
 
+### Health
+
+`db.failure` is `None` while the writer thread runs. When an internal error ends the thread, `db.failure` holds that error, the waiting writes fail with `StateError`, and new writes raise `StateError`. A health check reads `db.failure`. To recover, close and start again: `await db.aclose()` then `await asyncio.to_thread(db.start)` (or `close()` and `start()` off a loop). `start()` clears `db.failure`.
+
 ## Errors
 
 | Error | Meaning |
