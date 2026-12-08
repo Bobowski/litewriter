@@ -51,33 +51,21 @@ def _ascii_fold(name: str) -> str:
 
 
 def _statements(conn: apsw.Connection, text: str) -> int:
-    """How many statements SQLite parses in ``text``: 1, or 2 for more.
+    """How many statements SQLite parses in ``text``.
 
-    The statements are prepared as EXPLAIN, so nothing runs. The exec
-    trace stops at the second one.
+    Each statement is prepared as EXPLAIN, so nothing runs; each EXPLAIN
+    program starts at address 0. A remainder of only comments or
+    semicolons prepares no statement and is not counted.
     """
-    seen = 0
-
-    def trace(_cursor: apsw.Cursor, _sql: str, _bindings: object) -> bool:
-        nonlocal seen
-        seen += 1
-        return seen == 1
-
-    cursor = conn.cursor()
-    cursor.exec_trace = trace
     try:
-        cursor.execute(text, explain=1).fetchall()
-    except apsw.ExecTraceAbort:
-        pass
+        rows = conn.execute(text, explain=1).fetchall()
     except apsw.SQLError as exc:
         raise QueryError(
             "SQLite refused the new column",
             context={"detail": str(exc)},
             example='tx.add_column("tasks", "due", "TEXT")',
         ) from exc
-    finally:
-        cursor.close()
-    return seen
+    return sum(1 for row in rows if row[0] == 0)
 
 
 class Tx:

@@ -1172,3 +1172,15 @@ def test_close_does_not_wait_on_a_read_in_another_thread(
     assert alive, "the read finished before close; make LONG_READ longer"
     assert "WAL was not folded" in caplog.text
     assert out["count"] == 8000000
+
+
+def test_add_column_accepts_a_trailing_comment(db: LiteWriter) -> None:
+    """SQLite accepts a comment after the definition; so does add_column."""
+
+    def migrate(tx: Tx) -> list[bool]:
+        return [
+            tx.add_column("t", "a", "TEXT; -- why"),
+            tx.add_column("t", "b", "TEXT /* why */ ;"),
+        ]
+
+    assert db.submit(migrate).result(timeout=2) == [True, True]
