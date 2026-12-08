@@ -21,6 +21,11 @@
   as that `apsw` error, for example `apsw.FullError`. Before, each
   caller got `StateError: a write function ended the transaction`,
   which blamed the write function and hid the cause in `__cause__`.
+- A read whose `into` raises on a row no longer pins the thread's read
+  view. The half-read statement kept the read transaction open while
+  the exception lived (a log handler or an error tracker keeps it), so
+  every later read on that thread, the event loop included, saw the
+  data from before and the WAL could not be checkpointed.
 - An error that ends the writer thread no longer leaves every later
   write waiting forever. The writer logs it, fails the waiting writes
   with `StateError("the writer thread failed")`, and refuses new ones.

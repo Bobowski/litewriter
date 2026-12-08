@@ -913,3 +913,23 @@ def test_a_failed_writer_thread_fails_writes_instead_of_hanging(
     with pytest.raises(StateError):
         db.submit(insert, "b").result(timeout=2)
     assert "writer thread failed" in caplog.text
+
+
+def test_a_failing_into_does_not_pin_the_read_view(db: LiteWriter) -> None:
+    """An ``into`` that raises mid-rows must not leave a read open.
+
+    The half-read statement held this thread's read transaction while
+    the exception lived (a log handler or an error tracker keeps it).
+    Every later read on the thread saw the old data.
+    """
+    for body in ("a", "b", "c"):
+        db.submit(insert, body).result(timeout=2)
+
+    def bad(*_row: object) -> object:
+        raise ValueError("bad row")
+
+    with pytest.raises(ValueError, match="bad row") as kept:
+        db.query("SELECT id, body FROM t", bad)
+    db.submit(insert, "d").result(timeout=2)
+    assert db.value("SELECT count(*) FROM t") == 4
+    assert kept.value is not None

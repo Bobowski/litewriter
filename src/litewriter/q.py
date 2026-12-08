@@ -606,10 +606,20 @@ def run(
 
 
 def rows(cursor: apsw.Cursor, into: Callable[..., Any]) -> list[Any]:
-    """Every row, each built as ``into(*row)``."""
+    """Every row, each built as ``into(*row)``.
+
+    An ``into`` that raises leaves the statement half read, and a half
+    read statement holds the connection's read transaction: the thread's
+    later reads would see the old data while the exception lives. Close
+    the cursor before the error leaves.
+    """
     if into is tuple:
         return cursor.fetchall()
-    return [into(*row) for row in cursor]
+    try:
+        return [into(*row) for row in cursor]
+    except BaseException:
+        cursor.close()
+        raise
 
 
 def one(cursor: apsw.Cursor, into: Callable[..., Any]) -> Any:
