@@ -86,9 +86,10 @@
   starts over after a checkpoint. Before, one large batch left a WAL of
   its size on disk until `close()`: a 100 MB batch kept a 98 MiB WAL
   through 3000 later writes.
-- The writer spends about a quarter less time per job in a batch: every
-  job's savepoint uses one name, so its SQL stays in the statement
-  cache.
+- Every job's savepoint uses one name, so its SQL stays in the
+  statement cache. With a warm writer, a batch of 50 jobs takes about
+  20% less time per job and a batch of 300 about 25%; a batch of 10
+  shows no change beyond noise.
 
 ## 0.3.3
 
