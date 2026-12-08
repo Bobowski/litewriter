@@ -933,3 +933,46 @@ def test_a_failing_into_does_not_pin_the_read_view(db: LiteWriter) -> None:
     db.submit(insert, "d").result(timeout=2)
     assert db.value("SELECT count(*) FROM t") == 4
     assert kept.value is not None
+
+
+def test_add_column_adds_once(db: LiteWriter) -> None:
+    def migrate(tx: Tx) -> list[bool]:
+        return [
+            tx.add_column("t", "due", "TEXT NOT NULL DEFAULT ''"),
+            tx.add_column("t", "DUE", "TEXT"),
+            tx.add_column("t", "size", "INTEGER AS (length(body)) VIRTUAL"),
+            tx.add_column("t", "size", "INTEGER AS (length(body)) VIRTUAL"),
+            tx.add_column("t", "note", "ANY"),
+        ]
+
+    db.submit(insert, "abc").result(timeout=2)
+    assert db.submit(migrate).result(timeout=2) == [True, False, True, False, True]
+    assert db.one("SELECT due, size, note FROM t") == ("", 3, None)
+
+
+def test_add_column_quotes_the_names(db: LiteWriter) -> None:
+    def odd(tx: Tx) -> bool:
+        return tx.add_column("t", 'a"b; DROP TABLE t', "TEXT")
+
+    assert db.submit(odd).result(timeout=2) is True
+    assert db.value("SELECT count(*) FROM t") == 0
+    with pytest.raises(apsw.SQLError, match="no such table"):
+        db.submit(lambda tx: tx.add_column("nope", "x")).result(timeout=2)
+
+
+def test_add_column_in_a_schema_function(tmp_path: Path) -> None:
+    path = tmp_path / "m.sqlite3"
+    first = LiteWriter(path, schema=SCHEMA)
+    first.start()
+    first.submit(insert, "kept").result(timeout=2)
+    first.close()
+
+    def schema(tx: Tx) -> None:
+        tx.execute(SCHEMA.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
+        tx.add_column("t", "done", "INTEGER NOT NULL DEFAULT 0")
+
+    for _ in range(2):
+        again = LiteWriter(path, schema=schema)
+        again.start()
+        assert again.one("SELECT body, done FROM t") == ("kept", 0)
+        again.close()

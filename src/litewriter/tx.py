@@ -37,6 +37,10 @@ def ended_error() -> StateError:
     )
 
 
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 class Tx:
     """The write connection for one job.
 
@@ -145,6 +149,35 @@ class Tx:
                 "the parameters do not match the query",
                 context={"detail": str(exc)},
             ) from None
+
+    def add_column(self, table: str, column: str, definition: str = "") -> bool:
+        """``ALTER TABLE table ADD COLUMN column definition`` unless it exists.
+
+        For a ``schema`` function on a file that may hold an older table.
+        True when it added the column. ``definition`` is SQL text, for
+        example ``"TEXT NOT NULL DEFAULT ''"`` or
+        ``"TEXT AS (data->>'day') VIRTUAL"``. Generated columns count as
+        existing, and names compare without case, as SQLite does.
+        """
+        conn = self._open()
+        for name in (table, column):
+            if not isinstance(name, str) or not name:
+                raise QueryError(
+                    "add_column takes a table name and a column name",
+                    context={"name": name},
+                    example='tx.add_column("tasks", "due", "TEXT")',
+                )
+        have = {
+            str(row[0]).casefold()
+            for row in conn.execute("SELECT name FROM pragma_table_xinfo(?)", (table,))
+        }
+        if column.casefold() in have:
+            return False
+        text = f"ALTER TABLE {_quoted(table)} ADD COLUMN {_quoted(column)}"
+        if definition:
+            text += f" {definition}"
+        self.execute(text)
+        return True
 
     def last_insert_rowid(self) -> int:
         """The rowid of the last insert on this connection."""
