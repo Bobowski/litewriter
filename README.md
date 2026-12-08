@@ -101,9 +101,9 @@ On an event loop, `close()` raises `StateError`: it would block the loop while i
 ## Reads
 
 ```python
-db.query(q, **params)   # every row, a list of tuples
-db.one(q, **params)     # the first row, or None
-db.value(q, **params)   # the first column of the first row; no row raises
+db.query(q, **params)  # every row, a list of tuples
+db.one(q, **params)  # the first row, or None
+db.value(q, **params)  # the first column of the first row; no row raises
 ```
 
 `q` is SQL text or a builder statement. `:name` in the SQL takes the keyword argument `name`. On a builder statement the names `_1`, `_2`, … are reserved for the values the builder binds; plain SQL text may use `:_1`. A read runs on the calling thread. On an event loop a read holds the loop for its duration, so keep reads short and indexed. A heavy read (an export, a report over every row) awaits `db.aquery`/`aone`/`avalue`, which run the read on a worker thread. A read does not need the writer to be started, but the file must exist.
@@ -118,6 +118,7 @@ class Message:
     id: int
     body: str
 
+
 rows = db.query("SELECT id, body FROM messages WHERE room = :room", Message, room=1)
 ```
 
@@ -128,7 +129,7 @@ rows = db.query("SELECT id, body FROM messages WHERE room = :room", Message, roo
 ```python
 with db.snapshot():
     head = db.one("SELECT ...")
-    rows = db.query("SELECT ...")   # head and rows agree
+    rows = db.query("SELECT ...")  # head and rows agree
 ```
 
 On an event loop the block cannot contain an `await`: the view ends, the block raises `StateError`, and other tasks keep reading fresh data. On a plain thread there is no such limit, but keep the block short — an open snapshot holds back the WAL checkpoint. After `close()`, entering raises `StateError` like a read does.
