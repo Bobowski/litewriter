@@ -785,3 +785,34 @@ async def test_watches_share_only_when_the_bound_types_match(db: LiteWriter) -> 
         )
         assert await asyncio.wait_for(anext(ints), 2) == [("1",), ("1",)]
         assert await asyncio.wait_for(anext(floats), 2) == db.query(q, a=1.0)
+
+
+async def test_a_watch_inside_a_snapshot_does_not_poison_the_shared_read(
+    db: LiteWriter,
+) -> None:
+    """A watch read on a pinned snapshot view must not count as fresh.
+
+    Before, the read inside the block saw the data from before the
+    commit, stored it as the answer to that commit, and both watches
+    missed the commit.
+    """
+    q = "SELECT count(*) FROM t"
+    async with db.watch(q) as first, db.watch(q) as second:
+        one, two = aiter(first), aiter(second)
+        assert await anext(one) == [(0,)]
+        assert await anext(two) == [(0,)]
+
+        async def inside() -> None:
+            with db.snapshot():
+                assert db.value(q) == 0
+                worker = threading.Thread(
+                    target=lambda: db.submit(insert, "x").result(timeout=2)
+                )
+                worker.start()
+                worker.join()
+                await asyncio.wait_for(anext(one), 0.5)
+
+        with pytest.raises(StateError, match="span an await"):
+            await inside()
+        assert await asyncio.wait_for(anext(one), 2) == [(1,)]
+        assert await asyncio.wait_for(anext(two), 2) == [(1,)]

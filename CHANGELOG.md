@@ -10,6 +10,11 @@
   have the same types. Before, `a=1`, `a=1.0`, and `a=True` (equal in
   Python, bound as INTEGER or REAL by SQLite) shared one entry, so a
   watch could yield the rows of the other one. Floats key by `repr`.
+- A watch no longer reads through a `db.snapshot()` view held on its
+  thread. Before, that read saw the data from before a commit, stored
+  it in the shared re-read as the answer to that commit, and every
+  watch on the query missed the commit. The watch now waits one loop
+  turn, after which the snapshot's view has ended.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for

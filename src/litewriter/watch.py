@@ -490,6 +490,7 @@ class Watch[T](_Live):
         "_into",
         "_key",
         "_last",
+        "_pinned",
         "_prepare",
         "_seen",
         "_sql",
@@ -504,8 +505,10 @@ class Watch[T](_Live):
         *,
         prepare: Callable[[str], _Deps],
         conn: Callable[[], apsw.Connection],
+        pinned: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__(track)
+        self._pinned = pinned
         self._sql = text
         self._bound = bound
         self._into = into
@@ -538,6 +541,12 @@ class Watch[T](_Live):
                     raise StopAsyncIteration
                 gen = self._gen
             if gen != self._seen:
+                if self._pinned():
+                    # A db.snapshot() block on this thread holds an old
+                    # view. Yield once: the block cannot span the loop,
+                    # so its view ends before the next read.
+                    await asyncio.sleep(0)
+                    continue
                 key = self._key
                 rows = (
                     self._read()

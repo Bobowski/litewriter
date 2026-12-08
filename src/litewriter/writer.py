@@ -548,6 +548,7 @@ class LiteWriter:
             into,
             prepare=self._watch_deps,
             conn=self._conn,
+            pinned=self._reads.pinned,
         )
 
     def watch_tables(self, *tables: str) -> TableWatch:

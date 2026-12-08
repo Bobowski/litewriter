@@ -166,6 +166,21 @@ class ThreadReads:
         if clean and st.snap_broken:
             raise _snapshot_span()
 
+    def pinned(self) -> bool:
+        """True while this thread's reads use a ``db.snapshot()`` view.
+
+        A watch must not read then: it would see the data from before
+        the block and take it as the answer to a later commit.
+        """
+        st = getattr(self._local, "st", None)
+        return (
+            st is not None
+            and st.gen == self._gen
+            and st.snap > 0
+            and st.txn
+            and not st.snap_broken
+        )
+
     def drop_local(self) -> None:
         """Close this thread's connection. Other threads keep theirs."""
         st = getattr(self._local, "st", None)
