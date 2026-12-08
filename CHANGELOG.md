@@ -27,6 +27,10 @@
   read again on each item. It replaces the marker queries that apps
   watch only to be woken, which read whole tables on every commit and
   miss changes to columns they do not fold in. `TableWatch` is its type.
+- The WAL file shrinks back to 16 MiB (`journal_size_limit`) when it
+  starts over after a checkpoint. Before, one large batch left a WAL of
+  its size on disk until `close()`: a 100 MB batch kept a 98 MiB WAL
+  through 3000 later writes.
 - The writer spends about a quarter less time per job in a batch: every
   job's savepoint uses one name, so its SQL stays in the statement
   cache.

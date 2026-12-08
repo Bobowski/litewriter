@@ -326,6 +326,26 @@ def test_close_folds_the_wal(tmp_path: Path) -> None:
     reader.close()
 
 
+def test_the_wal_shrinks_after_a_large_batch(db: LiteWriter) -> None:
+    """One large batch must not leave a WAL of its size until close.
+
+    A long-running app commits a large batch now and then. After the next
+    checkpoint the WAL starts over, and its file shrinks back.
+    """
+    limit = 16 * 1024 * 1024  # litewriter.connect.WAL_LIMIT_BYTES
+
+    def big(tx: Tx) -> None:
+        for _ in range(3000):
+            tx.execute("INSERT INTO t(body) VALUES (hex(randomblob(10000)))")
+
+    db.submit(big).result(timeout=30)
+    wal = db.path.with_name(db.path.name + "-wal")
+    assert wal.stat().st_size > 2 * limit
+    for index in range(2000):
+        db.submit(insert, str(index)).result(timeout=2)
+    assert wal.stat().st_size <= limit
+
+
 def test_close_folds_a_wal_written_before_start(tmp_path: Path) -> None:
     path = tmp_path / "early.sqlite3"
     db = LiteWriter(path, schema=SCHEMA)

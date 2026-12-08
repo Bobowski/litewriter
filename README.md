@@ -265,7 +265,7 @@ async with LiteWriter(path, schema=SCHEMA, claim=30) as db:
 
 `claim=30` takes an exclusive lock on `{path}-claim` before it starts. It waits up to 30 s, then raises `ClaimBusy`. Use it so two copies of an app (the old one and the new one during a deploy) never write one file. Close releases the lock. The kernel releases it when the process dies.
 
-Every connection uses WAL, `synchronous=NORMAL`, `foreign_keys=ON`, a 64 MiB page cache, and a 1 GiB memory map.
+Every connection uses WAL, `synchronous=NORMAL`, `foreign_keys=ON`, a 64 MiB page cache, and a 1 GiB memory map. The WAL file shrinks back to 16 MiB when it starts over after a checkpoint, so one large batch does not keep its disk space until `close()`.
 
 ## Errors
 

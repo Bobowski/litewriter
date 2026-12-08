@@ -15,6 +15,14 @@ CACHE_KIB = 64 * 1024
 MMAP_BYTES = 1 << 30
 """Reads map up to this many bytes of the file. No copy, no read syscall."""
 
+WAL_LIMIT_BYTES = 16 * 1024 * 1024
+"""The WAL file shrinks to this size when it starts over after a checkpoint.
+
+Without it, one large batch leaves a WAL of that size on disk until
+``close``. The usual WAL stays under the 1000-page auto-checkpoint, about
+4 MiB, so this limit drops only the peaks.
+"""
+
 
 def connect(
     path: str | Path, *, readonly: bool = False, busy_ms: int = 5000
@@ -43,3 +51,4 @@ def _pragmas(connection: apsw.Connection, busy_ms: int) -> None:
     connection.execute("PRAGMA temp_store=MEMORY")
     connection.execute(f"PRAGMA cache_size=-{CACHE_KIB}")
     connection.execute(f"PRAGMA mmap_size={MMAP_BYTES}")
+    connection.execute(f"PRAGMA journal_size_limit={WAL_LIMIT_BYTES}")
