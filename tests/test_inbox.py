@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from concurrent.futures import Future
 from threading import Thread
 
@@ -89,3 +90,17 @@ def test_closed_inbox_refuses_and_returns_the_rest() -> None:
     box.reopen()
     box.put(3)
     assert box.take_batch() == [3]
+
+
+def test_a_dropped_outcome_leaves_a_debug_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The outcome of a write whose loop closed is dropped, with a trace."""
+    loop = asyncio.new_event_loop()
+    future = loop.create_future()
+    future.add_done_callback(lambda _f: None)
+    loop.close()
+    caplog.set_level(logging.DEBUG, logger="litewriter")
+    settle(future, None, ValueError("lost"))
+    assert "event loop closed" in caplog.text
+    assert "ValueError: lost" in caplog.text

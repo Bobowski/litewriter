@@ -34,7 +34,7 @@
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for
   each push, although their writes had committed. The closed loop's
-  result is now dropped.
+  result is now dropped, with a DEBUG line on the `litewriter` logger.
 - A compound passed as a member of another compound keeps its own
   grouping. `a.except_(b.union(c))` rendered `a EXCEPT b UNION c`,
   which SQLite reads as `(a EXCEPT b) UNION c` and returns the rows of

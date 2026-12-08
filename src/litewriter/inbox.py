@@ -5,6 +5,7 @@ wakes the waiter. That stays true when the GIL is off.
 """
 
 import inspect
+import logging
 from asyncio import AbstractEventLoop
 from asyncio import Future as AsyncFuture
 from asyncio import InvalidStateError as AsyncSettled
@@ -139,3 +140,7 @@ def settle(
     except RuntimeError:
         if not isinstance(future, AsyncFuture):
             raise
+        logging.getLogger("litewriter").debug(
+            "dropped the outcome of a write whose event loop closed",
+            exc_info=error,
+        )
