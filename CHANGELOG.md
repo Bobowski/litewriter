@@ -22,6 +22,14 @@
   Before, it waited the busy timeout (5 s by default), then skipped the
   fold with no trace. A fold that a read in another process blocks is
   logged too.
+- The claim no longer drops while a writer runs. A `start()` on one
+  thread during a `close()` on another saw the claim still held, waited
+  for the join, and started after `close()` had dropped the claim, so a
+  second process could start a second writer on the file. Now `close()`
+  drops the claim before a waiting `start()` can boot, and that
+  `start()` takes the claim again. A second `start()` on a running
+  writer raised `StateError` and dropped the running writer's claim; it
+  now leaves the claim alone.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for

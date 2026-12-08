@@ -279,3 +279,53 @@ def test_a_second_async_acquire_returns_false(tmp_path: Path) -> None:
 
     asyncio.run(run())
     holder.release()
+
+
+def test_a_start_during_close_takes_the_claim_again(tmp_path: Path) -> None:
+    """close() on one thread and start() on another never leave a claimless writer.
+
+    start() saw the claim still held and waited for the join. close()
+    then dropped the claim, and the new writer ran without it, so a
+    second process could start a second writer on the file.
+    """
+    path = tmp_path / "c.sqlite3"
+    db = LiteWriter(path, hz=0, schema="CREATE TABLE IF NOT EXISTS t(x)", claim=1)
+    db.start()
+    holding = threading.Event()
+    release = threading.Event()
+
+    def hold(_tx: object) -> None:
+        holding.set()
+        release.wait(5)
+
+    db.submit(hold)
+    assert holding.wait(2)
+    closer = threading.Thread(target=db.close)
+    closer.start()
+    time.sleep(0.1)
+    starter = threading.Thread(target=db.start)
+    starter.start()
+    time.sleep(0.1)
+    release.set()
+    closer.join(5)
+    starter.join(5)
+    other = LiteWriter(path, hz=0, claim=0)
+    try:
+        with pytest.raises(ClaimBusy):
+            other.start()
+    finally:
+        db.close()
+
+
+def test_a_second_start_keeps_the_running_writers_claim(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite3"
+    db = LiteWriter(path, hz=0, claim=1)
+    db.start()
+    try:
+        with pytest.raises(StateError, match="already started"):
+            db.start()
+        other = LiteWriter(path, hz=0, claim=0)
+        with pytest.raises(ClaimBusy):
+            other.start()
+    finally:
+        db.close()

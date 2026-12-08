@@ -258,26 +258,37 @@ class LiteWriter:
 
         On an event loop use ``async with`` instead — a claim wait blocks.
         """
-        if self._claim_timeout is not None and not self._claim.held():
-            if self._claim_timeout > 0:
-                _no_loop(
-                    "start() with a claim wait",
-                    example="async with LiteWriter(path, claim=30) as db:\n    ...",
-                )
-            self._claim_cancel.clear()
-            self._claim.acquire(self._claim_timeout, self._claim_cancel)
-        try:
-            self._boot()
-        except BaseException:
-            self._claim.release()
-            raise
+        while True:
+            took = False
+            if self._claim_timeout is not None and not self._claim.held():
+                if self._claim_timeout > 0:
+                    _no_loop(
+                        "start() with a claim wait",
+                        example="async with LiteWriter(path, claim=30) as db:\n    ...",
+                    )
+                self._claim_cancel.clear()
+                took = self._claim.acquire(self._claim_timeout, self._claim_cancel)
+            try:
+                if self._boot():
+                    return
+            except BaseException:
+                # Release only a claim this call took: a second start()
+                # on a running writer must not drop that writer's claim.
+                if took:
+                    self._claim.release()
+                raise
+            # A close() that ran while this start waited dropped the
+            # claim. Take it again before the writer starts.
 
-    def _boot(self) -> None:
+    def _boot(self) -> bool:
+        """Start the thread. False when the claim must be taken again first."""
         with self._life:
             while self._joining:
                 self._life.wait()
             if self._thread is not None:
                 raise StateError("writer is already started")
+            if self._claim_timeout is not None and not self._claim.held():
+                return False
             self._closing = False
             self._reads.open()
             self._track.open()
@@ -305,6 +316,7 @@ class LiteWriter:
                 self._thread.join()
                 self._thread = None
                 raise StateError("writer failed to open the file") from self._boot_error
+            return True
 
     def close(self) -> None:
         """Drain the inbox, COMMIT the last batch, then stop the writer.
@@ -321,11 +333,7 @@ class LiteWriter:
             )
         _no_loop("close()", example="await db.aclose()")
         self._claim_cancel.set()
-        try:
-            busy = self._stop()
-            self._checkpoint(busy)
-        finally:
-            self._claim.release()
+        self._stop()
 
     def _checkpoint(self, busy_reads: int = 0) -> None:
         """Fold the WAL once. This thread's reads are already closed.
@@ -360,40 +368,51 @@ class LiteWriter:
         elif row is None or row[0]:
             log.info("close: the WAL is busy (a read in another process); not folded")
 
-    def _stop(self) -> int:
-        """Stop the writer. The count of reads that were still running."""
+    def _stop(self) -> None:
+        """Stop the writer, fold the WAL, then drop the claim.
+
+        All of it runs inside the ``_joining`` window, so a ``start()``
+        on another thread waits until the claim is dropped and then
+        takes it again, instead of running a writer with no claim.
+        """
         with self._life:
             while self._joining:
                 self._life.wait()
             thread = self._thread
             self._closing = True
-            if thread is None:
-                return self._reads.seal()
             self._joining = True
         try:
-            self._track.stop_all()
-            self._pace.set()
-            with suppress(StateError):
-                # A failed writer thread already closed the inbox.
-                self._inbox.put(None)
-            thread.join()
-            with self._life:
-                self._thread = None
-            late = [job for job in self._inbox.close() if job is not None]
-            if late:
-                closed = StateError("the writer closed before this write ran")
-                self._wake(late, None, closed)
-            for loop, wake in self._wakes.close():
-                if running_loop() is loop:
-                    wake()
-                else:
-                    with suppress(RuntimeError):
-                        loop.call_soon_threadsafe(wake)
-            return self._reads.seal()
+            try:
+                busy = self._reads.seal() if thread is None else self._join(thread)
+                self._checkpoint(busy)
+            finally:
+                self._claim.release()
         finally:
             with self._life:
                 self._joining = False
                 self._life.notify_all()
+
+    def _join(self, thread: Thread) -> int:
+        """Drain and join the writer. The count of reads still running."""
+        self._track.stop_all()
+        self._pace.set()
+        with suppress(StateError):
+            # A failed writer thread already closed the inbox.
+            self._inbox.put(None)
+        thread.join()
+        with self._life:
+            self._thread = None
+        late = [job for job in self._inbox.close() if job is not None]
+        if late:
+            closed = StateError("the writer closed before this write ran")
+            self._wake(late, None, closed)
+        for loop, wake in self._wakes.close():
+            if running_loop() is loop:
+                wake()
+            else:
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(wake)
+        return self._reads.seal()
 
     def __enter__(self) -> LiteWriter:
         self.start()
@@ -416,13 +435,15 @@ class LiteWriter:
 
     async def __aenter__(self) -> LiteWriter:
         """Claim on the loop, then ``start`` off it: starting blocks."""
+        took = False
         if self._claim_timeout is not None and not self._claim.held():
             self._claim_cancel.clear()
-            await self._claim.aacquire(self._claim_timeout, self._claim_cancel)
+            took = await self._claim.aacquire(self._claim_timeout, self._claim_cancel)
         try:
             await asyncio.to_thread(self.start)
         except BaseException:
-            self._claim.release()
+            if took:
+                self._claim.release()
             raise
         return self
 
