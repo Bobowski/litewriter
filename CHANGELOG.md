@@ -38,10 +38,12 @@
   as a done asyncio future.
 - `db.watch_tables(*tables)` wakes after each commit that inserts,
   deletes, or updates a row of the named tables (a view stands for its
-  tables). It reads nothing, so a page that shows many queries can
-  read again on each item. It replaces the marker queries that apps
-  watch only to be woken, which read whole tables on every commit and
-  miss changes to columns they do not fold in. `TableWatch` is its type.
+  tables). It reads nothing and filters no rows; each item is `None`.
+  It replaces a marker query that folds whole tables into one row (for
+  example pecunia's `STAMP`), which reads every row on every commit.
+  A marker that filters by tenant, user, or thread stays a `db.watch`:
+  `watch_tables` would wake every tenant on any write. `TableWatch` is
+  its type. A TEMP table raises a `QueryError` that says why.
 - `tx.add_column(table, column, definition)` runs `ALTER TABLE ... ADD
   COLUMN` only when the column is missing and returns whether it did.
   Generated columns count. Names compare as SQLite compares them: ASCII

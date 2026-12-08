@@ -556,11 +556,11 @@ class Watch[T](_Live):
 class TableWatch(_Live):
     """Wake on any commit that changes a table. ``db.watch_tables(...)``.
 
-    It reads nothing. The first item comes at once, then one item after
-    each commit that inserts, deletes, or updates a row of a watched
-    table. Commits that land while the consumer is busy fold into one
-    item. Each item is the count of those commits since the watch
-    opened, so the first item is ``0``.
+    It reads nothing and filters no rows. The first item comes at once,
+    then one item after each commit that inserts, deletes, or updates a
+    row of a watched table. A schema change or a write that cannot be
+    classified wakes it too. Commits that land while the consumer is
+    busy fold into one item. Each item is ``None``: read what you show.
     """
 
     __slots__ = ("_names", "_prepare", "_seen")
@@ -585,7 +585,7 @@ class TableWatch(_Live):
         self._open()
         return self
 
-    async def __anext__(self) -> int:
+    async def __anext__(self) -> None:
         event = self._opened()
         while True:
             with self._lock:
@@ -594,7 +594,7 @@ class TableWatch(_Live):
                 gen = self._gen
                 if gen != self._seen:
                     self._seen = gen
-                    return gen
+                    return None
             event.clear()
             with self._lock:
                 if self._stop:

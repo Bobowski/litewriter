@@ -685,13 +685,13 @@ async def test_watch_tables_wakes_on_insert_update_and_delete(
 
     async with db.watch_tables("t") as changes:
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         await db.write(insert, "a")
-        assert await asyncio.wait_for(anext(it), 2) == 1
+        assert await asyncio.wait_for(anext(it), 2) is None
         await db.write(update)
-        assert await asyncio.wait_for(anext(it), 2) == 2
+        assert await asyncio.wait_for(anext(it), 2) is None
         await db.write(delete)
-        assert await asyncio.wait_for(anext(it), 2) == 3
+        assert await asyncio.wait_for(anext(it), 2) is None
 
 
 async def test_watch_tables_ignores_other_tables(db: LiteWriter) -> None:
@@ -700,7 +700,7 @@ async def test_watch_tables_ignores_other_tables(db: LiteWriter) -> None:
     )
     async with db.watch_tables("t") as changes:
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         await db.write(insert_u, "other")
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(anext(it), 0.2)
@@ -709,10 +709,12 @@ async def test_watch_tables_ignores_other_tables(db: LiteWriter) -> None:
 async def test_watch_tables_folds_a_burst(db: LiteWriter) -> None:
     async with db.watch_tables("t") as changes:
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         for body in ("a", "b", "c"):
             await db.write(insert, body)
-        assert await asyncio.wait_for(anext(it), 2) == 3
+        assert await asyncio.wait_for(anext(it), 2) is None
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(it), 0.2)
 
 
 async def test_watch_tables_skips_a_rolled_back_write(db: LiteWriter) -> None:
@@ -722,7 +724,7 @@ async def test_watch_tables_skips_a_rolled_back_write(db: LiteWriter) -> None:
 
     async with db.watch_tables("t") as changes:
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         with pytest.raises(ValueError, match="no"):
             await db.write(fails)
         with pytest.raises(TimeoutError):
@@ -734,18 +736,18 @@ async def test_watch_tables_on_a_view_wakes_on_its_table(db: LiteWriter) -> None
     async with db.watch_tables("bodies") as changes:
         assert "t" in changes.tables
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         await db.write(insert, "a")
-        assert await asyncio.wait_for(anext(it), 2) == 1
+        assert await asyncio.wait_for(anext(it), 2) is None
 
 
 async def test_watch_tables_rejects_a_missing_table(db: LiteWriter) -> None:
-    with pytest.raises(QueryError, match="prepare"):
+    with pytest.raises(QueryError, match="no such table"):
         async with db.watch_tables("nope"):
             pass
     with pytest.raises(QueryError, match="needs a table"):
         db.watch_tables()
-    with pytest.raises(QueryError, match="prepare"):
+    with pytest.raises(QueryError, match="no such table"):
         async with db.watch_tables('t"; DROP TABLE t; --'):
             pass
     assert db.value("SELECT count(*) FROM t") == 0
@@ -756,7 +758,15 @@ async def test_close_stops_watch_tables(tmp_path) -> None:
     await asyncio.to_thread(writer.start)
     async with writer.watch_tables("t") as changes:
         it = aiter(changes)
-        assert await anext(it) == 0
+        assert await anext(it) is None
         await writer.aclose()
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(anext(it), 2)
+
+
+async def test_watch_tables_on_a_temp_table_says_why(db: LiteWriter) -> None:
+    await db.write(lambda tx: tx.execute("CREATE TEMP TABLE scratch(x)"))
+    with pytest.raises(QueryError, match="TEMP table") as info:
+        async with db.watch_tables("scratch"):
+            pass
+    assert info.value.context["table"] == "scratch"

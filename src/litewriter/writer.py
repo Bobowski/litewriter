@@ -540,9 +540,10 @@ class LiteWriter:
     def watch_tables(self, *tables: str) -> TableWatch:
         """Wake after each commit that changes one of ``tables``.
 
-        It reads nothing: render from your own reads on each item. An
-        insert, a delete, or an update of any column counts. A view
-        stands for the tables it reads. The first item comes at once::
+        It reads nothing and filters no rows: every write to a watched
+        table wakes it, for every tenant. An insert, a delete, or an
+        update of any column counts. A view stands for the tables it
+        reads. Each item is ``None``; the first comes at once::
 
             async with db.watch_tables("payments", "categories") as changes:
                 async for _ in changes:
@@ -567,7 +568,16 @@ class LiteWriter:
         found: set[str] = set()
         for name in names:
             quoted = '"' + name.replace('"', '""') + '"'
-            tables, _ = self._dependencies(f"SELECT * FROM {quoted}")
+            try:
+                tables, _ = self._dependencies(f"SELECT * FROM {quoted}")
+            except QueryError as exc:
+                raise QueryError(
+                    "watch_tables: no such table or view",
+                    context={"table": name, **exc.context},
+                    help_text="A TEMP table lives on the write connection "
+                    "only, so no watch can see it.",
+                    example='db.watch_tables("messages")',
+                ) from exc
             found.update(tables)
         return frozenset(found)
 

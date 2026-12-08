@@ -156,10 +156,7 @@ async with db.watch(q, room=8) as live:
 
 ### `db.watch_tables`
 
-A page that shows many queries does not need one watch per query, nor a
-marker query that only exists to change. `db.watch_tables` wakes on any
-commit that inserts, deletes, or updates a row of the tables you name.
-It reads nothing: you read again on each item.
+`db.watch_tables` wakes on any commit that inserts, deletes, or updates a row of the tables you name. It reads nothing and filters no rows: you read again on each item.
 
 ```python
 async with db.watch_tables("payments", "categories") as changes:
@@ -167,10 +164,15 @@ async with db.watch_tables("payments", "categories") as changes:
         render(page(db))
 ```
 
-- The first item comes at once. Each item is the count of matching commits since the watch opened, so the first item is `0`.
+Use it when the page shows whole tables, and a marker query would only fold whole tables into one row, for example `SELECT count(*), group_concat(data) FROM categories`. That marker reads every row on every commit; `watch_tables` reads nothing.
+
+Keep a marker query with `db.watch` when the page shows the rows of one tenant, one user, or one thread (`WHERE house_id = :house_id`). `watch_tables` cannot filter by row, so it would wake every open page on any tenant's write. `db.watch` reads again, compares the rows, and yields only when that tenant's rows changed.
+
+- Each item is `None`. The first item comes at once.
 - Commits that land while the consumer is busy fold into one item.
+- A schema change, or a write that cannot be classified, wakes it too.
 - A view stands for the tables it reads. A missing table raises `QueryError`.
-- It does not compare rows. An update that writes the same value still wakes it.
+- A TEMP table lives on the write connection only: neither `watch_tables` nor `db.watch` can see it.
 
 ## Query builder
 
