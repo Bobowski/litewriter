@@ -329,3 +329,78 @@ def test_a_second_start_keeps_the_running_writers_claim(tmp_path: Path) -> None:
             other.start()
     finally:
         db.close()
+
+
+def test_a_losing_start_never_drops_the_winners_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two starts around a close: the one that loses must not drop the claim.
+
+    1. S2 calls start() while close() runs: the claim is held, S2 waits.
+    2. close() drops the claim.
+    3. S3 calls start(), finds the claim free, and takes it.
+    4. S2 boots the writer on that claim.
+    5. S3 raises "already started" and, before the fix, released the
+       claim that S2's writer runs on.
+    """
+    path = tmp_path / "c.sqlite3"
+    db = LiteWriter(path, hz=0, schema="CREATE TABLE IF NOT EXISTS t(x)", claim=1)
+    db.start()
+    holding = threading.Event()
+    release_hold = threading.Event()
+    s3_has_claim = threading.Event()
+    go3 = threading.Event()
+    errors: dict[str, BaseException] = {}
+
+    def hold(_tx: object) -> None:
+        holding.set()
+        release_hold.wait(5)
+
+    def run_start(name: str) -> None:
+        try:
+            db.start()
+        except BaseException as exc:
+            errors[name] = exc
+
+    real_acquire = Claim.acquire
+    real_release = Claim.release
+
+    def acquire(self: Claim, timeout: float, cancelled: threading.Event) -> bool:
+        took = real_acquire(self, timeout, cancelled)
+        if threading.current_thread().name == "S3":
+            s3_has_claim.set()
+            go3.wait(5)
+        return took
+
+    s3 = Thread(target=run_start, args=("S3",), name="S3")
+
+    def release(self: Claim) -> None:
+        real_release(self)
+        if threading.current_thread().name == "closer" and not s3.is_alive():
+            s3.start()  # step 3, between the release and the boot
+            s3_has_claim.wait(0.5)
+
+    monkeypatch.setattr(Claim, "acquire", acquire)
+    monkeypatch.setattr(Claim, "release", release)
+    db.submit(hold)
+    assert holding.wait(2)
+    closer = Thread(target=db.close, name="closer")
+    closer.start()
+    time.sleep(0.1)
+    s2 = Thread(target=run_start, args=("S2",), name="S2")
+    s2.start()  # step 1
+    time.sleep(0.1)
+    release_hold.set()
+    closer.join(5)
+    s2.join(5)  # step 4 (or S2 lost the race to S3)
+    go3.set()
+    s3.join(5)  # step 5
+    monkeypatch.setattr(Claim, "release", real_release)
+    try:
+        assert len(errors) == 1
+        assert "already started" in str(next(iter(errors.values())))
+        other = LiteWriter(path, hz=0, claim=0)
+        with pytest.raises(ClaimBusy):
+            other.start()
+    finally:
+        db.close()
