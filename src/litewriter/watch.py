@@ -267,17 +267,21 @@ class Tracker:
         """One re-read per query per commit. Identical watches share it.
 
         The entry is fresh only when its generation equals the commit
-        counter — a stale row set would hide the wake's own change.
+        counter — a stale row set would hide the wake's own change. The
+        entry keeps the counter from before the read: a commit that
+        lands during the read moves the counter on, so the next caller
+        reads again instead of taking rows that miss that commit.
         """
         with self._watch_lock:
+            gen = self._gen
             entry = self._shared.get(key)
-            if entry is not None and entry[0] == self._gen:
+            if entry is not None and entry[0] == gen:
                 return entry[1]
         rows = read()
         with self._watch_lock:
             if len(self._shared) >= 512:
                 self._shared.clear()
-            self._shared[key] = (self._gen, rows)
+            self._shared[key] = (gen, rows)
         return rows
 
     def notify(self, schema_changed: bool, traced: bool) -> None:

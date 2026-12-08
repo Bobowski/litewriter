@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 import apsw
 import pytest
@@ -636,3 +637,38 @@ async def test_a_missing_param_with_a_watch_is_a_query_error(
 
         with pytest.raises(QueryError, match="parameters"):
             await db.write(bad)
+
+
+async def test_a_commit_during_the_reread_is_not_lost(
+    db: LiteWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit that lands while a shared re-read runs wakes the watch again.
+
+    The re-read saw the rows from before that commit. The shared cache
+    must not hand those rows back as the answer for the new commit.
+    """
+    original = Watch._read
+    late = {"armed": False}
+
+    def read_then_commit(self: Watch):
+        rows = original(self)
+        if late["armed"]:
+            late["armed"] = False
+            # The writer commits after this read took its rows.
+            worker = threading.Thread(
+                target=lambda: db.submit(insert, "late").result(timeout=2)
+            )
+            worker.start()
+            worker.join()
+        return rows
+
+    monkeypatch.setattr(Watch, "_read", read_then_commit)
+    async with db.watch(PAGE) as live:
+        it = aiter(live)
+        assert await anext(it) == []
+        late["armed"] = True
+        await db.write(insert, "first")
+        rows = await asyncio.wait_for(anext(it), 2)
+        if rows == [(1, "first")]:
+            rows = await asyncio.wait_for(anext(it), 2)
+        assert rows == [(1, "first"), (2, "late")]

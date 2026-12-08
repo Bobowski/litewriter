@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A `watch` no longer misses a commit that lands while it reads again.
+  The shared re-read stored its rows under the commit counter from
+  after the read, so the next wake took those old rows as fresh and
+  did not yield the new change until a later commit.
+
 ## 0.3.3
 
 - The writer paces only under load. A write that arrives when no other
