@@ -21,6 +21,12 @@
   as that `apsw` error, for example `apsw.FullError`. Before, each
   caller got `StateError: a write function ended the transaction`,
   which blamed the write function and hid the cause in `__cause__`.
+- An error that ends the writer thread no longer leaves every later
+  write waiting forever. The writer logs it, fails the waiting writes
+  with `StateError("the writer thread failed")`, and refuses new ones.
+  One such error was a caller that set the result of its own `submit`
+  future: the writer thread died on it. That write now runs, the same
+  as a done asyncio future.
 - `db.watch_tables(*tables)` wakes after each commit that inserts,
   deletes, or updates a row of the named tables (a view stands for its
   tables). It reads nothing, so a page that shows many queries can

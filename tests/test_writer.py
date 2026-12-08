@@ -869,3 +869,47 @@ def test_a_closed_caller_loop_does_not_fail_its_batch(tmp_path: Path) -> None:
     assert errors == []
     assert not task.done()
     assert rows == [("orphan",), ("sibling",), ("pushed",), ("after",)]
+
+
+def test_a_future_settled_by_its_caller_keeps_the_writer(db: LiteWriter) -> None:
+    """A caller that sets its own submit future does not stop the writer.
+
+    The writer still runs that write, as it does for an asyncio future
+    that is done but not cancelled. Later writes keep working.
+    """
+    holding = threading.Event()
+    release = threading.Event()
+
+    def hold(_tx: Tx) -> None:
+        holding.set()
+        release.wait(timeout=2)
+
+    blocker = db.submit(hold)
+    assert holding.wait(2)
+    mine = db.submit(insert, "mine")
+    mine.set_result(0)
+    release.set()
+    blocker.result(timeout=2)
+    assert db.submit(insert, "after").result(timeout=2) == 2
+    assert mine.result() == 0
+
+
+def test_a_failed_writer_thread_fails_writes_instead_of_hanging(
+    db: LiteWriter, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An internal error that ends the writer thread fails the waiting writes.
+
+    Before, the thread died, and every later write waited forever.
+    """
+    from litewriter.inbox import Job
+
+    def broken(_job: Job) -> bool:
+        raise RuntimeError("internal")
+
+    monkeypatch.setattr(Job, "claim", broken)
+    first = db.submit(insert, "a")
+    with pytest.raises(StateError, match="writer thread failed"):
+        first.result(timeout=2)
+    with pytest.raises(StateError):
+        db.submit(insert, "b").result(timeout=2)
+    assert "writer thread failed" in caplog.text

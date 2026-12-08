@@ -53,13 +53,17 @@ class Job:
 
         A ``concurrent.futures.Future`` moves to RUNNING (a pending
         ``cancel()`` already won). An asyncio future cancelled by its
-        task reports here. A push job (no future) always runs.
+        task reports here. A push job (no future) always runs. A future
+        the caller settled itself runs like a done asyncio future.
         """
         future = self.future
         if future is None:
             return True
-        if isinstance(future, Future):
-            return future.set_running_or_notify_cancel()
+        if isinstance(future, Future) and not future.done():
+            try:
+                return future.set_running_or_notify_cancel()
+            except RuntimeError:
+                pass  # the caller settled the future itself just now
         return not future.cancelled()
 
 

@@ -322,7 +322,9 @@ class LiteWriter:
         try:
             self._track.stop_all()
             self._pace.set()
-            self._inbox.put(None)
+            with suppress(StateError):
+                # A failed writer thread already closed the inbox.
+                self._inbox.put(None)
             thread.join()
             with self._life:
                 self._thread = None
@@ -664,6 +666,11 @@ class LiteWriter:
                     "call start() before writes",
                     example="db = LiteWriter(path)\ndb.start()\nawait db.write(fn, ...)\ndb.close()",
                 )
+            if not self._thread.is_alive():
+                raise StateError(
+                    "the writer thread failed",
+                    help_text="The litewriter log holds the error. Close and start again.",
+                )
 
     def _may_commit(self) -> bool:
         """Commit hook: True vetoes. Only the writer may commit a batch."""
@@ -691,42 +698,64 @@ class LiteWriter:
             self._write = None
             return
         self._ready.set()
+        taken: list[Job | None] = []
         try:
-            while True:
-                raw = self._inbox.take_batch()
-                stop = False
-                batch: list[Job] = []
-                for item in raw:
-                    if item is None:
-                        stop = True
-                        continue
-                    batch.append(item)
-                if not batch:
-                    return
-                batch = [job for job in batch if job.claim()]
-                if not batch:
-                    if stop:
-                        return
-                    continue
-                started = time.monotonic()
-                try:
-                    self._commit(write, batch)
-                except BaseException as exc:
-                    self._wake(batch, None, exc)
-                period = 0.0 if self._hz == 0 else 1.0 / self._hz
-                deadline = started + period
-                # Pace only under load: a write that arrives on an idle
-                # writer commits at once, so awaited writes do not each
-                # wait out the floor.
-                if period > 0 and deadline > time.monotonic() and self._inbox.waiting():
-                    # Await the pace, not the clock: ``_stop`` sets the
-                    # event so ``close`` never waits out the floor.
-                    self._pace.wait(max(0.0, deadline - time.monotonic()))
-                if stop:
-                    return
+            self._serve(write, taken)
+        except BaseException as exc:
+            # A bug, not a write: the thread cannot go on. Refuse new
+            # writes and fail the waiting ones, so no caller waits forever.
+            logging.getLogger("litewriter").error(
+                "the writer thread failed", exc_info=exc
+            )
+            failed = StateError("the writer thread failed")
+            failed.__cause__ = exc
+            rest = taken + self._inbox.close()
+            late = [job for job in rest if job is not None]
+            if late:
+                self._wake(late, None, failed)
         finally:
             write.close()
             self._write = None
+
+    def _serve(self, write: apsw.Connection, taken: list[Job | None]) -> None:
+        """Take batches and commit them until the stop marker.
+
+        ``taken`` holds the batch in hand, for ``_run`` to fail when
+        this raises.
+        """
+        while True:
+            raw = self._inbox.take_batch()
+            taken[:] = raw
+            stop = False
+            batch: list[Job] = []
+            for item in raw:
+                if item is None:
+                    stop = True
+                    continue
+                batch.append(item)
+            if not batch:
+                return
+            batch = [job for job in batch if job.claim()]
+            if not batch:
+                if stop:
+                    return
+                continue
+            started = time.monotonic()
+            try:
+                self._commit(write, batch)
+            except BaseException as exc:
+                self._wake(batch, None, exc)
+            period = 0.0 if self._hz == 0 else 1.0 / self._hz
+            deadline = started + period
+            # Pace only under load: a write that arrives on an idle
+            # writer commits at once, so awaited writes do not each
+            # wait out the floor.
+            if period > 0 and deadline > time.monotonic() and self._inbox.waiting():
+                # Await the pace, not the clock: ``_stop`` sets the
+                # event so ``close`` never waits out the floor.
+                self._pace.wait(max(0.0, deadline - time.monotonic()))
+            if stop:
+                return
 
     def _run_schema(self, write: apsw.Connection) -> None:
         """Apply ``schema`` in one transaction before the thread is ready."""
