@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Changed behaviour, in short (each has its entry below):
+
+- When SQLite itself ends a batch for a resource reason (full disk, I/O
+  error, out of memory, busy, interrupt, corrupt file), callers get that
+  `apsw` error. Before, they got `StateError`.
+- After an error ends the writer thread, writes fail with `StateError`
+  until `close()` and `start()`. Before, they waited forever.
+- `start()` inside a write function raises `StateError`.
+
+New: `db.watch_tables`, `db.failure`, `tx.add_column`.
 
 - A `watch` no longer misses a commit that lands while it reads again.
   The shared re-read stored its rows under the commit counter from
