@@ -454,3 +454,25 @@ def test_close_is_not_lost_to_a_start_that_takes_the_lock_first(
         if out.get("start") == "started":
             db.close()
         holder.close()
+
+
+def test_start_after_the_writer_died_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litewriter.inbox import Job
+
+    db = LiteWriter(tmp_path / "d.sqlite3", hz=0, schema=SCHEMA)
+    db.start()
+
+    def broken(_job: Job) -> bool:
+        raise MemoryError("simulated")
+
+    monkeypatch.setattr(Job, "claim", broken)
+    with pytest.raises(StateError):
+        db.submit(lambda tx: None).result(timeout=2)
+    try:
+        with pytest.raises(StateError, match=r"writer thread failed") as info:
+            db.start()
+        assert "db.failure" in str(info.value)
+    finally:
+        db.close()

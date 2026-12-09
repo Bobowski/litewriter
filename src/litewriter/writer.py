@@ -286,6 +286,14 @@ class LiteWriter:
         with self._cycle:
             with self._life:
                 if self._thread is not None:
+                    # _failure is set before the waiting writes fail, so
+                    # this holds while the dying thread still closes up.
+                    if self._failure is not None or not self._thread.is_alive():
+                        raise StateError(
+                            "the writer thread failed",
+                            help_text="db.failure holds the error. Call close(), "
+                            "then start() again.",
+                        ) from self._failure
                     raise StateError("writer is already started")
             if self._claim_timeout is not None and not self._claim.held():
                 self._arm_claim_wait()

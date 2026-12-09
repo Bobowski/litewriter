@@ -36,7 +36,8 @@
   writer's claim. `start()` inside a write function raises
   `StateError`. A `close()` request is never lost to a `start()` that
   takes the lock first: that `start()` stops with `StateError` instead
-  of waiting out the claim timeout with `close()` behind it.
+  of waiting out the claim timeout with `close()` behind it. `start()`
+  after the writer thread failed says so and points to `db.failure`.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for
