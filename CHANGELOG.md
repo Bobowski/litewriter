@@ -34,7 +34,9 @@
   claim free, and a second process could start a second writer on the
   file; a second `start()` on a running writer also dropped that
   writer's claim. `start()` inside a write function raises
-  `StateError`.
+  `StateError`. A `close()` request is never lost to a `start()` that
+  takes the lock first: that `start()` stops with `StateError` instead
+  of waiting out the claim timeout with `close()` behind it.
 - A write whose event loop closed while its task still waited no longer
   fails the rest of its batch. Before, the other callers of that batch
   got `RuntimeError: Event loop is closed` and `on_error` saw it for

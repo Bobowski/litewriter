@@ -165,6 +165,7 @@ class LiteWriter:
         "_claim",
         "_claim_cancel",
         "_claim_timeout",
+        "_closes",
         "_closing",
         "_committing",
         "_cycle",
@@ -210,6 +211,7 @@ class LiteWriter:
         self._claim_timeout = None if claim is None else validate_timeout(claim)
         self._claim = Claim(claim_path(self.path))
         self._claim_cancel = Event()
+        self._closes = 0
         self._hz = 60.0
         self.hz = hz
         self._on_error = _default_error if on_error is None else on_error
@@ -286,7 +288,7 @@ class LiteWriter:
                 if self._thread is not None:
                     raise StateError("writer is already started")
             if self._claim_timeout is not None and not self._claim.held():
-                self._claim_cancel.clear()
+                self._arm_claim_wait()
                 self._claim.acquire(self._claim_timeout, self._claim_cancel)
             try:
                 self._boot()
@@ -294,6 +296,23 @@ class LiteWriter:
                 # No writer thread runs: the object gives the claim up.
                 self._claim.release()
                 raise
+
+    def _arm_claim_wait(self) -> None:
+        """Clear the cancel for a new claim wait, unless a close() is pending.
+
+        ``close()`` counts itself in ``_closes`` and sets the cancel under
+        ``_life``; this checks the count and clears under the same lock.
+        So a close request is never lost: either this wait sees the
+        count and stops, or the close sets the cancel after the clear
+        and the wait stops on it.
+        """
+        with self._life:
+            if self._closes:
+                raise StateError(
+                    "close() ran, so this start() stopped",
+                    help_text="Call start() again after close() returns.",
+                )
+            self._claim_cancel.clear()
 
     def _drop_idle_claim(self) -> None:
         """Release the claim when no writer runs and no start/close is busy.
@@ -360,13 +379,20 @@ class LiteWriter:
                 help_text="The write joins the writer it runs on.",
             )
         _no_loop("close()", example="await db.aclose()")
-        # Cancel a claim wait first: that start() holds _cycle.
-        self._claim_cancel.set()
-        with self._cycle:
-            try:
-                self._stop()
-            finally:
-                self._claim.release()
+        # Cancel a claim wait first: that start() holds _cycle. The count
+        # also stops a start() that takes _cycle before this close does.
+        with self._life:
+            self._closes += 1
+            self._claim_cancel.set()
+        try:
+            with self._cycle:
+                try:
+                    self._stop()
+                finally:
+                    self._claim.release()
+        finally:
+            with self._life:
+                self._closes -= 1
 
     def _checkpoint(self, busy_reads: int = 0) -> None:
         """Fold the WAL once. This thread's reads are already closed.
@@ -470,7 +496,7 @@ class LiteWriter:
     async def __aenter__(self) -> LiteWriter:
         """Claim on the loop, then ``start`` off it: starting blocks."""
         if self._claim_timeout is not None and not self._claim.held():
-            self._claim_cancel.clear()
+            self._arm_claim_wait()
             await self._claim.aacquire(self._claim_timeout, self._claim_cancel)
         try:
             await asyncio.to_thread(self.start)

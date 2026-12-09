@@ -404,3 +404,53 @@ def test_a_losing_start_never_drops_the_winners_claim(
             other.start()
     finally:
         db.close()
+
+
+class _SlowSet(threading.Event):
+    """An event whose set() pauses after setting, as a preemption would."""
+
+    def set(self) -> None:
+        super().set()
+        time.sleep(0.3)
+
+
+def test_close_is_not_lost_to_a_start_that_takes_the_lock_first(
+    tmp_path: Path,
+) -> None:
+    """close() sets the cancel, then a start() takes the lock before it.
+
+    Before, that start() cleared the cancel and waited out the whole
+    claim timeout, and close() waited with it. Now the start() sees the
+    pending close and stops with StateError, and close() returns fast.
+    """
+    path = tmp_path / "c.sqlite3"
+    holder = LiteWriter(path, hz=0, schema=SCHEMA, claim=0)
+    holder.start()
+    db = LiteWriter(path, hz=0, claim=3)
+    db._claim_cancel = _SlowSet()
+    out: dict[str, object] = {}
+
+    def run_start() -> None:
+        try:
+            db.start()
+            out["start"] = "started"
+        except BaseException as exc:
+            out["start"] = exc
+
+    try:
+        began = time.monotonic()
+        closer = Thread(target=db.close)
+        closer.start()
+        time.sleep(0.02)
+        starter = Thread(target=run_start)
+        starter.start()
+        closer.join(10)
+        took = time.monotonic() - began
+        starter.join(10)
+        assert took < 1.0
+        assert isinstance(out["start"], StateError)
+        assert "close" in str(out["start"])
+    finally:
+        if out.get("start") == "started":
+            db.close()
+        holder.close()
